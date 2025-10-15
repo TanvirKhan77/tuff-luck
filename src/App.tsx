@@ -14,6 +14,24 @@ function App() {
   const [players, setPlayers] = useState<Player[]>([]);
   const [currentPlayer, setCurrentPlayer] = useState<Player | null>(null);
 
+  // Auth session state
+  const [authUser, setAuthUser] = useState<any>(null);
+
+  useEffect(() => {
+    // Initialize auth session
+    supabase.auth.getUser().then(({ data }) => {
+      setAuthUser(data.user ?? null);
+    });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setAuthUser(session?.user ?? null);
+    });
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const [joinError, setJoinError] = useState<string>(''); // add join error state
+
   useEffect(() => {
     if (!gameRoom) return;
 
@@ -55,13 +73,14 @@ function App() {
     };
   }, [gameRoom?.id, appState]);
 
-  const loadPlayers = async () => {
-    if (!gameRoom) return;
+  const loadPlayers = async (roomId?: string) => {
+    const id = roomId || gameRoom?.id;
+    if (!id) return;
 
     const { data } = await supabase
       .from('players')
       .select('*')
-      .eq('game_room_id', gameRoom.id)
+      .eq('game_room_id', id)
       .order('player_index', { ascending: true });
 
     if (data) {
@@ -122,23 +141,55 @@ function App() {
   };
 
   const handleJoinGame = async (playerName: string, roomCode: string) => {
-    const { data: room, error: roomError } = await supabase
+    const trimmedName = playerName.trim();
+    const trimmedCode = roomCode.trim().toUpperCase();
+
+    if (!trimmedName || !trimmedCode) return;
+
+    // Find room by code (allow rejoin even if game started)
+    const { data: room } = await supabase
       .from('game_rooms')
       .select('*')
-      .eq('code', roomCode)
-      .eq('status', 'waiting')
+      .eq('code', trimmedCode)
       .single();
 
-    if (roomError || !room) {
-      alert('Room not found or game already started!');
+    if (!room) {
+      alert('Room not found!');
       return;
     }
 
+    // Load players in room
     const { data: existingPlayers } = await supabase
       .from('players')
       .select('*')
-      .eq('game_room_id', room.id);
+      .eq('game_room_id', room.id)
+      .order('player_index', { ascending: true });
 
+    const existingByName = (existingPlayers || []).find(
+      (p) => p.player_name.toLowerCase() === trimmedName.toLowerCase()
+    );
+
+    if (existingByName) {
+      // Rejoin: mark active and attach to this player record
+      await supabase
+        .from('players')
+        .update({ is_active: true })
+        .eq('id', existingByName.id);
+
+      setCurrentPlayerId(existingByName.id);
+      setGameRoom(room);
+      await loadPlayers(room.id);
+      setAppState(room.status === 'waiting' ? 'waiting' : 'playing');
+      return;
+    }
+
+    // If game already started, block new joins
+    if (room.status !== 'waiting') {
+      alert('Room is closed or game already started!');
+      return;
+    }
+
+    // New join allowed in waiting
     if (existingPlayers && existingPlayers.length >= 6) {
       alert('Room is full!');
       return;
@@ -152,7 +203,7 @@ function App() {
       .insert({
         id: newPlayerId,
         game_room_id: room.id,
-        player_name: playerName,
+        player_name: trimmedName,
         player_index: playerIndex,
         money: 200,
         cards: [],
@@ -172,7 +223,7 @@ function App() {
     setCurrentPlayerId(newPlayerId);
     setGameRoom(room);
     setAppState('waiting');
-    loadPlayers();
+    await loadPlayers(room.id);
   };
 
   const handleStartGame = async () => {
@@ -489,8 +540,115 @@ function App() {
     }
   };
 
+  // Auth actions (Google removed)
+  const handleEmailSignUp = async (email: string, password: string) => {
+    try {
+      // Validate input
+      if (!email || !password) {
+        alert('Please enter both email and password');
+        return;
+      }
+      
+      if (password.length < 6) {
+        alert('Password must be at least 6 characters long');
+        return;
+      }
+
+      const { error } = await supabase.auth.signUp({ 
+        email: email.trim().toLowerCase(), 
+        password 
+      });
+      
+      if (error) {
+        console.error('Sign up error:', error);
+        if (error.message.includes('rate limit') || error.message.includes('429')) {
+          alert('Too many sign-up attempts. Please wait a few minutes and try again.');
+        } else if (error.message.includes('already registered')) {
+          alert('An account with this email already exists. Try signing in instead.');
+        } else {
+          alert(`Sign up failed: ${error.message}`);
+        }
+      } else {
+        alert('Check your email for the confirmation link!');
+      }
+    } catch (err) {
+      console.error('Unexpected error during sign up:', err);
+      alert('An unexpected error occurred. Please try again.');
+    }
+  };
+
+  const handleEmailSignIn = async (email: string, password: string) => {
+    try {
+      // Validate input
+      if (!email || !password) {
+        alert('Please enter both email and password');
+        return;
+      }
+
+      const { error } = await supabase.auth.signInWithPassword({ 
+        email: email.trim().toLowerCase(), 
+        password 
+      });
+      
+      if (error) {
+        console.error('Sign in error:', error);
+        if (error.message.includes('rate limit') || error.message.includes('429')) {
+          alert('Too many sign-in attempts. Please wait a few minutes and try again.');
+        } else if (error.message.includes('Invalid login credentials')) {
+          alert('Invalid email or password. Please check your credentials.');
+        } else if (error.message.includes('Email not confirmed')) {
+          alert('Please check your email and click the confirmation link before signing in.');
+        } else {
+          alert(`Sign in failed: ${error.message}`);
+        }
+      }
+    } catch (err) {
+      console.error('Unexpected error during sign in:', err);
+      alert('An unexpected error occurred. Please try again.');
+    }
+  };
+
+  const handleSignOut = async () => {
+    await supabase.auth.signOut();
+    setAppState('lobby');
+    setGameRoom(null);
+    setPlayers([]);
+    setCurrentPlayer(null);
+    setCurrentPlayerId('');
+  };
+
+  const handleResendConfirmation = async (email: string) => {
+    try {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: email.trim().toLowerCase(),
+      });
+      
+      if (error) {
+        console.error('Resend confirmation error:', error);
+        alert(`Failed to resend confirmation: ${error.message}`);
+      } else {
+        alert('Confirmation email sent! Check your inbox.');
+      }
+    } catch (err) {
+      console.error('Unexpected error during resend:', err);
+      alert('An unexpected error occurred. Please try again.');
+    }
+  };
+
   if (appState === 'lobby') {
-    return <GameLobby onCreateGame={handleCreateGame} onJoinGame={handleJoinGame} />;
+    return (
+      <GameLobby
+        onCreateGame={handleCreateGame}
+        onJoinGame={handleJoinGame}
+        onEmailSignUp={handleEmailSignUp}
+        onEmailSignIn={handleEmailSignIn}
+        onSignOut={handleSignOut}
+        onResendConfirmation={handleResendConfirmation}
+        authUser={authUser}
+        joinError={joinError}
+      />
+    );
   }
 
   if (appState === 'waiting' && gameRoom) {

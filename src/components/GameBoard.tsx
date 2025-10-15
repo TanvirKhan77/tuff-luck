@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Player, GameRoom, CardType, CARDS } from '../lib/supabase';
 import GameCard from './GameCard';
 import { Shield, AlertTriangle, TrendingUp } from 'lucide-react';
+import { Copy, Check } from 'lucide-react';
 
 interface GameBoardProps {
   room: GameRoom;
@@ -19,6 +20,13 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
   const [investTarget, setInvestTarget] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<any>(null);
 
+  // Room code copy state and handler MUST be inside the component
+  const [roomCodeCopied, setRoomCodeCopied] = useState(false);
+  const copyRoomCode = () => {
+    navigator.clipboard.writeText(room.code);
+    setRoomCodeCopied(true);
+    setTimeout(() => setRoomCodeCopied(false), 1500);
+  };
   const isMyTurn = room.current_phase?.currentPlayerIndex === currentPlayer.player_index;
   const currentPhase = room.status;
   const activePlayers = players.filter(p => p.is_active);
@@ -392,6 +400,22 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
             <div className="text-right">
               <div className="text-slate-400 text-sm">POT</div>
               <div className="text-3xl font-black text-yellow-500">${room.pot}</div>
+              {/* Always show room code with copy */}
+              <div className="mt-3 inline-flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-full border border-slate-700">
+                <span className="text-slate-400 text-xs font-semibold">ROOM</span>
+                <span className="text-sm font-black text-emerald-500 tracking-widest">{room.code}</span>
+                <button
+                  onClick={copyRoomCode}
+                  className="p-1 hover:bg-slate-800 rounded-md transition-colors"
+                  title="Copy room code"
+                >
+                  {roomCodeCopied ? (
+                    <Check className="w-4 h-4 text-emerald-500" />
+                  ) : (
+                    <Copy className="w-4 h-4 text-slate-400" />
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>

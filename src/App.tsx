@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { supabase, GameRoom, Player, CardType } from './lib/supabase';
+import { supabase, GameRoom, Player } from './lib/supabase';
 import { generateRoomCode, dealCards } from './lib/gameLogic';
 import GameLobby from './components/GameLobby';
 import WaitingRoom from './components/WaitingRoom';
@@ -58,7 +58,7 @@ function App() {
   const loadPlayers = async () => {
     if (!gameRoom) return;
 
-    const { data, error } = await supabase
+    const { data } = await supabase
       .from('players')
       .select('*')
       .eq('game_room_id', gameRoom.id)
@@ -216,13 +216,21 @@ function App() {
       return player.money - player.insurance_amount - player.invested_amount;
     };
 
+    // Track phase actions in room so all clients see prompts
+    const existingActions = gameRoom.current_phase.actions || [];
+    let newActions = existingActions;
+
     switch (action.type) {
-      case 'tax':
+      case 'tax': {
+        const charges: Record<string, number> = {};
         let totalCollected = 0;
+
         for (const player of players) {
           if (player.id !== action.playerId && player.is_active) {
             const available = getAvailableMoney(player);
             const taxAmount = Math.min(25, available);
+            charges[player.id] = taxAmount;
+
             if (taxAmount > 0) {
               await supabase
                 .from('players')
@@ -232,6 +240,7 @@ function App() {
             }
           }
         }
+
         const taxer = players.find(p => p.id === action.playerId);
         if (taxer) {
           await supabase
@@ -239,7 +248,11 @@ function App() {
             .update({ money: taxer.money + totalCollected })
             .eq('id', taxer.id);
         }
+
+        // Persist tax action with charges map
+        newActions = [...existingActions, { ...action, charges }];
         break;
+      }
 
       case 'insurance':
         await supabase
@@ -310,7 +323,38 @@ function App() {
         }
         break;
 
-      case 'call_bluff':
+      case 'block_tax': {
+        const taxer = players.find(p => p.id === action.taxerId);
+        const blocker = players.find(p => p.id === action.playerId);
+        // Find most recent tax action to get exact amount charged to blocker
+        const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
+        const refundAmount =
+          lastTax?.charges && blocker ? (lastTax.charges[blocker.id] || 0) : 0;
+
+        if (taxer && blocker && refundAmount > 0) {
+          await supabase
+            .from('players')
+            .update({ money: blocker.money + refundAmount })
+            .eq('id', blocker.id);
+          await supabase
+            .from('players')
+            .update({ money: taxer.money - refundAmount })
+            .eq('id', taxer.id);
+        }
+
+        // Record block action (taxer may call bluff)
+        newActions = [...existingActions, action];
+        break;
+      }
+
+      case 'pay_tax': {
+        // No money changes here because tax was already deducted.
+        // Record that this player responded to the tax prompt.
+        newActions = [...existingActions, action];
+        break;
+      }
+
+      case 'call_bluff': {
         const bluffer = players.find(p => p.id === action.targetPlayerId);
         const caller = players.find(p => p.id === action.playerId);
         if (bluffer && caller && bluffer.cards) {
@@ -354,9 +398,33 @@ function App() {
                 .update({ cards: newCards })
                 .eq('id', bluffer.id);
             }
+
+            // If calling bluff against a block_tax and the block was fake, re-charge the tax
+            if (action.context === 'block_tax') {
+              const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
+              const lastBlock = [...existingActions]
+                .reverse()
+                .find(a => a.type === 'block_tax' && a.playerId === bluffer.id);
+              const taxerId = (lastBlock && (lastBlock as any).taxerId) || undefined;
+              const taxer = taxerId ? players.find(p => p.id === taxerId) : undefined;
+              const reChargeAmount =
+                lastTax?.charges && bluffer ? (lastTax.charges[bluffer.id] || 0) : 0;
+
+              if (taxer && reChargeAmount > 0) {
+                await supabase
+                  .from('players')
+                  .update({ money: bluffer.money - reChargeAmount })
+                  .eq('id', bluffer.id);
+                await supabase
+                  .from('players')
+                  .update({ money: taxer.money + reChargeAmount })
+                  .eq('id', taxer.id);
+              }
+            }
           }
         }
         break;
+      }
 
       case 'pass':
         break;
@@ -365,23 +433,25 @@ function App() {
         break;
     }
 
-    if (action.type !== 'call_bluff' && action.type !== 'duel_card') {
+    // Progress turn only for primary actions; reactions should not advance turn.
+    if (!['call_bluff', 'duel_card', 'block_tax', 'pay_tax'].includes(action.type)) {
       const nextPlayerIndex = (gameRoom.current_phase.currentPlayerIndex! + 1) % players.length;
       const allPlayersActed = nextPlayerIndex === 0;
 
       if (allPlayersActed) {
         let nextStatus = gameRoom.status;
-        let nextPhase = { ...gameRoom.current_phase };
+        let nextPhase = { ...gameRoom.current_phase, actions: newActions };
 
         if (gameRoom.status === 'transaction_1') {
           nextStatus = 'transaction_2';
-          nextPhase = { round: 2, phase: 'transaction', currentPlayerIndex: 0 };
+          nextPhase = { round: 2, phase: 'transaction', currentPlayerIndex: 0, actions: newActions };
         } else if (gameRoom.status === 'transaction_2') {
           nextStatus = 'duel';
           nextPhase = {
             phase: 'duel',
-            duelists: [players[0].id, players[1].id]
-          };
+            duelists: [players[0].id, players[1].id],
+            actions: newActions
+          } as any;
         }
 
         await supabase
@@ -397,7 +467,21 @@ function App() {
           .update({
             current_phase: {
               ...gameRoom.current_phase,
-              currentPlayerIndex: nextPlayerIndex
+              currentPlayerIndex: nextPlayerIndex,
+              actions: newActions
+            }
+          })
+          .eq('id', gameRoom.id);
+      }
+    } else {
+      // Reaction actions: keep phase, just persist actions (if changed)
+      if (newActions !== existingActions) {
+        await supabase
+          .from('game_rooms')
+          .update({
+            current_phase: {
+              ...gameRoom.current_phase,
+              actions: newActions
             }
           })
           .eq('id', gameRoom.id);

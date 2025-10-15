@@ -1,9 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Player, GameRoom, CardType, CARDS } from '../lib/supabase';
-import { supabase } from '../lib/supabase';
 import GameCard from './GameCard';
-import { DollarSign, Shield, AlertTriangle, TrendingUp, Scale, Zap, Users } from 'lucide-react';
-import { getDuelWinner } from '../lib/gameLogic';
+import { Shield, AlertTriangle, TrendingUp } from 'lucide-react';
 
 interface GameBoardProps {
   room: GameRoom;
@@ -13,96 +11,113 @@ interface GameBoardProps {
 }
 
 export default function GameBoard({ room, players, currentPlayer, onAction }: GameBoardProps) {
-  const [selectedCard, setSelectedCard] = useState<CardType | null>(null);
+  const [claimedCard, setClaimedCard] = useState<CardType | null>(null);
   const [targetPlayer, setTargetPlayer] = useState<string | null>(null);
   const [showActionModal, setShowActionModal] = useState(false);
-  const [actionType, setActionType] = useState<string | null>(null);
-  const [duelCards, setDuelCards] = useState<{ player1: CardType | null; player2: CardType | null }>({ player1: null, player2: null });
+  const [showBluffModal, setShowBluffModal] = useState(false);
+  const [investAmount, setInvestAmount] = useState<number>(0);
+  const [investTarget, setInvestTarget] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<any>(null);
 
   const isMyTurn = room.current_phase?.currentPlayerIndex === currentPlayer.player_index;
   const currentPhase = room.status;
   const activePlayers = players.filter(p => p.is_active);
+  const currentTurnPlayer = activePlayers[room.current_phase?.currentPlayerIndex || 0];
 
-  const handleCardClick = (card: CardType) => {
+  const canCallBluff = pendingAction && pendingAction.playerId !== currentPlayer.id &&
+    ['tax', 'lawsuit', 'steal'].includes(pendingAction.type);
+
+  const handleClaimCard = (card: CardType) => {
     if (!isMyTurn || currentPhase === 'duel') return;
-
-    setSelectedCard(card);
+    setClaimedCard(card);
     setShowActionModal(true);
   };
 
   const handleAction = (type: string) => {
-    if (!selectedCard) return;
+    if (!claimedCard) return;
+
+    const action: any = {
+      type,
+      playerId: currentPlayer.id,
+      claimedCard,
+      timestamp: Date.now()
+    };
 
     switch (type) {
       case 'tax':
-        if (selectedCard === 'K') {
-          onAction({
-            type: 'tax',
-            playerId: currentPlayer.id,
-            card: selectedCard,
-            amount: 25
-          });
-          setShowActionModal(false);
-          setSelectedCard(null);
+        if (claimedCard === 'K') {
+          action.amount = 25;
+          setPendingAction(action);
+          onAction(action);
         }
         break;
 
       case 'insurance':
-        if (selectedCard === '4' && currentPlayer.money >= 100) {
-          onAction({
-            type: 'insurance',
-            playerId: currentPlayer.id,
-            card: selectedCard,
-            amount: 100
-          });
-          setShowActionModal(false);
-          setSelectedCard(null);
+        if (claimedCard === '4' && currentPlayer.money >= 100) {
+          action.amount = 100;
+          onAction(action);
+        }
+        break;
+
+      case 'bribe':
+        if (claimedCard === 'Q' && targetPlayer && currentPlayer.money >= 25) {
+          action.targetId = targetPlayer;
+          action.cost = 25;
+          onAction(action);
         }
         break;
 
       case 'lawsuit':
-        if (selectedCard === 'A' && targetPlayer && currentPlayer.money >= 25) {
-          onAction({
-            type: 'lawsuit',
-            playerId: currentPlayer.id,
-            targetId: targetPlayer,
-            card: selectedCard,
-            cost: 25
-          });
-          setShowActionModal(false);
-          setSelectedCard(null);
-          setTargetPlayer(null);
+        if (claimedCard === 'A' && targetPlayer && currentPlayer.money >= 25) {
+          action.targetId = targetPlayer;
+          action.cost = 25;
+          setPendingAction(action);
+          onAction(action);
         }
         break;
 
       case 'steal':
-        if (selectedCard === '7' && targetPlayer) {
-          onAction({
-            type: 'steal',
-            playerId: currentPlayer.id,
-            targetId: targetPlayer,
-            card: selectedCard
-          });
-          setShowActionModal(false);
-          setSelectedCard(null);
-          setTargetPlayer(null);
+        if (claimedCard === '7' && targetPlayer) {
+          action.targetId = targetPlayer;
+          setPendingAction(action);
+          onAction(action);
+        }
+        break;
+
+      case 'invest':
+        if (claimedCard === 'J' && investAmount > 0 && investTarget) {
+          action.amount = investAmount;
+          action.targetId = investTarget;
+          onAction(action);
         }
         break;
 
       case 'pass':
-        onAction({
-          type: 'pass',
-          playerId: currentPlayer.id
-        });
-        setShowActionModal(false);
-        setSelectedCard(null);
+        onAction({ type: 'pass', playerId: currentPlayer.id });
         break;
     }
+
+    setShowActionModal(false);
+    setClaimedCard(null);
+    setTargetPlayer(null);
+    setInvestAmount(0);
+    setInvestTarget(null);
+  };
+
+  const handleCallBluff = () => {
+    if (!pendingAction) return;
+    onAction({
+      type: 'call_bluff',
+      playerId: currentPlayer.id,
+      targetPlayerId: pendingAction.playerId,
+      claimedCard: pendingAction.claimedCard
+    });
+    setShowBluffModal(false);
+    setPendingAction(null);
   };
 
   const handleDuelCardSelect = (card: CardType) => {
     if (currentPhase !== 'duel') return;
-
     const isDuelist = room.current_phase?.duelists?.includes(currentPlayer.id);
     if (!isDuelist) return;
 
@@ -126,21 +141,33 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
     }
   };
 
-  const renderActionModal = () => {
-    if (!showActionModal || !selectedCard) return null;
+  const getAvailableMoney = (player: Player) => {
+    return player.money - player.insurance_amount - player.invested_amount;
+  };
 
-    const cardInfo = CARDS[selectedCard];
+  const renderActionModal = () => {
+    if (!showActionModal || !claimedCard) return null;
+    const cardInfo = CARDS[claimedCard];
 
     return (
       <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
         <div className="bg-slate-800 rounded-2xl p-6 max-w-md w-full border-2 border-slate-700 shadow-2xl">
-          <h3 className="text-2xl font-bold text-white mb-4">
-            {cardInfo.name} - {selectedCard}
+          <div className="bg-yellow-500/10 border border-yellow-500 rounded-lg p-3 mb-4">
+            <p className="text-yellow-500 text-sm font-semibold">
+              You are CLAIMING to have: {cardInfo.name}
+            </p>
+            <p className="text-slate-400 text-xs mt-1">
+              Other players can call your bluff!
+            </p>
+          </div>
+
+          <h3 className="text-2xl font-bold text-white mb-2">
+            {cardInfo.name} - {claimedCard}
           </h3>
           <p className="text-slate-300 mb-6">{cardInfo.description}</p>
 
           <div className="space-y-3">
-            {selectedCard === 'K' && (
+            {claimedCard === 'K' && (
               <button
                 onClick={() => handleAction('tax')}
                 className="w-full py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
@@ -149,38 +176,12 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
               </button>
             )}
 
-            {selectedCard === 'Q' && (
+            {claimedCard === 'Q' && (
               <>
-                <button
-                  onClick={() => handleAction('bribe')}
-                  className="w-full py-3 bg-gradient-to-r from-pink-600 to-pink-700 hover:from-pink-500 hover:to-pink-600 text-white font-bold rounded-lg transition-all"
-                >
-                  BRIBE ($25)
-                </button>
-                <button
-                  onClick={() => handleAction('bank')}
-                  className="w-full py-3 bg-gradient-to-r from-pink-600 to-pink-700 hover:from-pink-500 hover:to-pink-600 text-white font-bold rounded-lg transition-all"
-                >
-                  BANK
-                </button>
-              </>
-            )}
-
-            {selectedCard === 'J' && (
-              <button
-                onClick={() => handleAction('invest')}
-                className="w-full py-3 bg-gradient-to-r from-green-600 to-green-700 hover:from-green-500 hover:to-green-600 text-white font-bold rounded-lg transition-all"
-              >
-                INVEST IN DUEL
-              </button>
-            )}
-
-            {selectedCard === 'A' && (
-              <>
-                <p className="text-slate-400 text-sm">Select a target player:</p>
+                <p className="text-slate-400 text-sm">Select a target player to bribe:</p>
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {activePlayers
-                    .filter(p => p.id !== currentPlayer.id)
+                    .filter(p => p.id !== currentPlayer.id && p.insurance_amount > 0)
                     .map(p => (
                       <button
                         key={p.id}
@@ -191,9 +192,83 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
                             : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
                         }`}
                       >
-                        {p.player_name} (${p.money})
+                        {p.player_name} (Insured: ${p.insurance_amount})
                       </button>
                     ))}
+                </div>
+                {targetPlayer && currentPlayer.money >= 25 && (
+                  <button
+                    onClick={() => handleAction('bribe')}
+                    className="w-full py-3 bg-gradient-to-r from-pink-600 to-pink-700 hover:from-pink-500 hover:to-pink-600 text-white font-bold rounded-lg transition-all"
+                  >
+                    BRIBE - BREAK INSURANCE ($25)
+                  </button>
+                )}
+                {currentPlayer.money < 25 && (
+                  <p className="text-red-400 text-sm text-center">Need $25 to bribe!</p>
+                )}
+              </>
+            )}
+
+            {claimedCard === 'J' && (
+              <>
+                <p className="text-slate-400 text-sm">Invest in a duelist:</p>
+                <div className="space-y-2 max-h-32 overflow-y-auto mb-3">
+                  {activePlayers.map(p => (
+                    <button
+                      key={p.id}
+                      onClick={() => setInvestTarget(p.id)}
+                      className={`w-full py-2 px-4 rounded-lg font-bold transition-all ${
+                        investTarget === p.id
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                      }`}
+                    >
+                      {p.player_name}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="number"
+                  placeholder="Investment amount"
+                  value={investAmount || ''}
+                  onChange={(e) => setInvestAmount(parseInt(e.target.value) || 0)}
+                  max={getAvailableMoney(currentPlayer)}
+                  className="w-full px-4 py-2 bg-slate-900 border-2 border-slate-700 rounded-lg text-white"
+                />
+                {investTarget && investAmount > 0 && investAmount <= getAvailableMoney(currentPlayer) && (
+                  <button
+                    onClick={() => handleAction('invest')}
+                    className="w-full py-3 bg-gradient-to-r from-green-600 to-green-700 hover:from-green-500 hover:to-green-600 text-white font-bold rounded-lg transition-all"
+                  >
+                    INVEST ${investAmount}
+                  </button>
+                )}
+              </>
+            )}
+
+            {claimedCard === 'A' && (
+              <>
+                <p className="text-slate-400 text-sm">Select a target for lawsuit:</p>
+                <div className="space-y-2 max-h-48 overflow-y-auto">
+                  {activePlayers
+                    .filter(p => p.id !== currentPlayer.id)
+                    .map(p => {
+                      const vulnerable = getAvailableMoney(p);
+                      return (
+                        <button
+                          key={p.id}
+                          onClick={() => setTargetPlayer(p.id)}
+                          className={`w-full py-2 px-4 rounded-lg font-bold transition-all ${
+                            targetPlayer === p.id
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                          }`}
+                        >
+                          {p.player_name} (Vulnerable: ${vulnerable})
+                        </button>
+                      );
+                    })}
                 </div>
                 {targetPlayer && currentPlayer.money >= 25 && (
                   <button
@@ -203,13 +278,10 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
                     FILE LAWSUIT ($25)
                   </button>
                 )}
-                {currentPlayer.money < 25 && (
-                  <p className="text-red-400 text-sm text-center">Not enough money!</p>
-                )}
               </>
             )}
 
-            {selectedCard === '7' && (
+            {claimedCard === '7' && (
               <>
                 <p className="text-slate-400 text-sm">Select a target to steal from:</p>
                 <div className="space-y-2 max-h-48 overflow-y-auto">
@@ -240,17 +312,17 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
               </>
             )}
 
-            {selectedCard === '4' && (
+            {claimedCard === '4' && (
               <>
                 {currentPlayer.money >= 100 ? (
                   <button
                     onClick={() => handleAction('insurance')}
                     className="w-full py-3 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-500 hover:to-blue-600 text-white font-bold rounded-lg transition-all"
                   >
-                    BUY INSURANCE ($100)
+                    SECURE $100
                   </button>
                 ) : (
-                  <p className="text-red-400 text-sm text-center">Need $100 for insurance!</p>
+                  <p className="text-red-400 text-sm text-center">Need $100 to secure!</p>
                 )}
               </>
             )}
@@ -259,13 +331,13 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
               onClick={() => handleAction('pass')}
               className="w-full py-3 bg-slate-700 hover:bg-slate-600 text-white font-bold rounded-lg transition-all"
             >
-              PASS / SKIP TURN
+              PASS TURN
             </button>
 
             <button
               onClick={() => {
                 setShowActionModal(false);
-                setSelectedCard(null);
+                setClaimedCard(null);
                 setTargetPlayer(null);
               }}
               className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-slate-300 font-semibold rounded-lg transition-all"
@@ -281,7 +353,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-4">
       <div className="max-w-7xl mx-auto">
-        {/* Header */}
         <div className="bg-slate-800 rounded-2xl shadow-2xl p-6 mb-6 border border-slate-700">
           <div className="flex items-center justify-between">
             <div>
@@ -295,7 +366,36 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
           </div>
         </div>
 
-        {/* Players Grid */}
+        {currentTurnPlayer && !isMyTurn && currentPhase !== 'duel' && (
+          <div className="bg-yellow-500/10 border-2 border-yellow-500 rounded-xl p-4 mb-6">
+            <p className="text-yellow-500 font-bold text-center">
+              {currentTurnPlayer.player_name}'s Turn
+            </p>
+          </div>
+        )}
+
+        {canCallBluff && (
+          <div className="bg-red-500/10 border-2 border-red-500 rounded-xl p-4 mb-6">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <AlertTriangle className="w-6 h-6 text-red-500" />
+                <div>
+                  <p className="text-red-500 font-bold">
+                    {players.find(p => p.id === pendingAction.playerId)?.player_name} claims to have {CARDS[pendingAction.claimedCard].name}
+                  </p>
+                  <p className="text-slate-400 text-sm">Do you think they're bluffing?</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowBluffModal(true)}
+                className="px-6 py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
+              >
+                CALL BLUFF
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
           {activePlayers.map((player, idx) => (
             <div
@@ -303,7 +403,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
               className={`bg-slate-800 rounded-xl p-4 border-2 ${
                 player.id === currentPlayer.id
                   ? 'border-emerald-600'
-                  : isMyTurn && room.current_phase?.currentPlayerIndex === idx
+                  : room.current_phase?.currentPlayerIndex === idx && currentPhase !== 'duel'
                   ? 'border-yellow-500'
                   : 'border-slate-700'
               }`}
@@ -326,23 +426,35 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
                 </div>
               </div>
 
-              {player.insurance_amount > 0 && (
-                <div className="flex items-center gap-2 text-blue-400 text-sm">
-                  <Shield className="w-4 h-4" />
-                  <span>Insured: ${player.insurance_amount}</span>
-                </div>
-              )}
+              <div className="space-y-1 text-xs">
+                {player.insurance_amount > 0 && (
+                  <div className="flex items-center gap-2 text-blue-400">
+                    <Shield className="w-3 h-3" />
+                    <span>Secured: ${player.insurance_amount}</span>
+                  </div>
+                )}
+                {player.invested_amount > 0 && (
+                  <div className="flex items-center gap-2 text-green-400">
+                    <TrendingUp className="w-3 h-3" />
+                    <span>Invested: ${player.invested_amount}</span>
+                  </div>
+                )}
+                {getAvailableMoney(player) > 0 && (
+                  <div className="text-slate-400">
+                    Available: ${getAvailableMoney(player)}
+                  </div>
+                )}
+              </div>
             </div>
           ))}
         </div>
 
-        {/* Current Player's Hand */}
         <div className="bg-slate-800 rounded-2xl shadow-2xl p-6 border border-slate-700">
           <h2 className="text-xl font-bold text-white mb-4 flex items-center gap-2">
             YOUR HAND
             {isMyTurn && currentPhase !== 'duel' && (
               <span className="text-sm bg-yellow-500 text-slate-900 px-3 py-1 rounded-full font-black animate-pulse">
-                YOUR TURN
+                YOUR TURN - CLAIM A CARD
               </span>
             )}
           </h2>
@@ -353,11 +465,11 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
                 <GameCard
                   key={idx}
                   card={card}
-                  isSelected={selectedCard === card}
+                  isSelected={claimedCard === card}
                   onClick={() =>
                     currentPhase === 'duel'
                       ? handleDuelCardSelect(card)
-                      : handleCardClick(card)
+                      : handleClaimCard(card)
                   }
                   disabled={
                     (!isMyTurn && currentPhase !== 'duel') ||
@@ -374,6 +486,40 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
       </div>
 
       {renderActionModal()}
+
+      {showBluffModal && pendingAction && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
+          <div className="bg-slate-800 rounded-2xl p-6 max-w-md w-full border-2 border-red-500 shadow-2xl">
+            <h3 className="text-2xl font-bold text-white mb-4 flex items-center gap-2">
+              <AlertTriangle className="w-6 h-6 text-red-500" />
+              CALL BLUFF?
+            </h3>
+            <p className="text-slate-300 mb-4">
+              Are you sure you want to call {players.find(p => p.id === pendingAction.playerId)?.player_name}'s bluff?
+            </p>
+            <div className="bg-red-500/10 border border-red-500 rounded-lg p-3 mb-6">
+              <p className="text-red-400 text-sm font-semibold">WARNING:</p>
+              <p className="text-slate-400 text-xs mt-1">
+                If you're wrong, you must pay $100 or lose a card. Secured/invested money cannot be used.
+              </p>
+            </div>
+            <div className="space-y-3">
+              <button
+                onClick={handleCallBluff}
+                className="w-full py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
+              >
+                YES, CALL BLUFF
+              </button>
+              <button
+                onClick={() => setShowBluffModal(false)}
+                className="w-full py-2 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-lg transition-all"
+              >
+                CANCEL
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

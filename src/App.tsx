@@ -212,23 +212,33 @@ function App() {
       action_data: action
     });
 
+    const getAvailableMoney = (player: Player) => {
+      return player.money - player.insurance_amount - player.invested_amount;
+    };
+
     switch (action.type) {
       case 'tax':
+        let totalCollected = 0;
         for (const player of players) {
-          if (player.id !== currentPlayer.id && player.is_active) {
-            const taxAmount = Math.min(25, player.money - player.insurance_amount);
-            await supabase
-              .from('players')
-              .update({ money: player.money - taxAmount })
-              .eq('id', player.id);
+          if (player.id !== action.playerId && player.is_active) {
+            const available = getAvailableMoney(player);
+            const taxAmount = Math.min(25, available);
+            if (taxAmount > 0) {
+              await supabase
+                .from('players')
+                .update({ money: player.money - taxAmount })
+                .eq('id', player.id);
+              totalCollected += taxAmount;
+            }
           }
         }
-        await supabase
-          .from('players')
-          .update({
-            money: currentPlayer.money + (25 * (players.filter(p => p.id !== currentPlayer.id && p.is_active).length))
-          })
-          .eq('id', currentPlayer.id);
+        const taxer = players.find(p => p.id === action.playerId);
+        if (taxer) {
+          await supabase
+            .from('players')
+            .update({ money: taxer.money + totalCollected })
+            .eq('id', taxer.id);
+        }
         break;
 
       case 'insurance':
@@ -241,60 +251,157 @@ function App() {
           .eq('id', currentPlayer.id);
         break;
 
-      case 'lawsuit':
-        const target = players.find(p => p.id === action.targetId);
-        if (target) {
-          const lawsuitAmount = Math.floor(target.money * 0.5);
+      case 'bribe':
+        const bribeTarget = players.find(p => p.id === action.targetId);
+        if (bribeTarget && bribeTarget.insurance_amount > 0) {
           await supabase
             .from('players')
-            .update({ money: target.money - lawsuitAmount })
-            .eq('id', target.id);
+            .update({ insurance_amount: 0 })
+            .eq('id', bribeTarget.id);
           await supabase
             .from('players')
-            .update({ money: currentPlayer.money - 25 + lawsuitAmount })
+            .update({ money: currentPlayer.money - 25 })
             .eq('id', currentPlayer.id);
+        }
+        break;
+
+      case 'lawsuit':
+        const lawsuitTarget = players.find(p => p.id === action.targetId);
+        if (lawsuitTarget) {
+          const vulnerable = getAvailableMoney(lawsuitTarget);
+          const lawsuitAmount = Math.floor(vulnerable * 0.5);
+          await supabase
+            .from('players')
+            .update({ money: lawsuitTarget.money - lawsuitAmount })
+            .eq('id', lawsuitTarget.id);
+          const lawyer = players.find(p => p.id === action.playerId);
+          if (lawyer) {
+            await supabase
+              .from('players')
+              .update({ money: lawyer.money - 25 + lawsuitAmount })
+              .eq('id', lawyer.id);
+          }
+        }
+        break;
+
+      case 'steal':
+        const stealTarget = players.find(p => p.id === action.targetId);
+        const thief = players.find(p => p.id === action.playerId);
+        if (stealTarget && thief && stealTarget.cards) {
+          const stolenCards = [...stealTarget.cards];
+          await supabase
+            .from('players')
+            .update({ cards: [] })
+            .eq('id', stealTarget.id);
+          await supabase
+            .from('players')
+            .update({ cards: [...thief.cards, ...stolenCards] })
+            .eq('id', thief.id);
+        }
+        break;
+
+      case 'invest':
+        const investor = players.find(p => p.id === action.playerId);
+        if (investor && action.amount <= getAvailableMoney(investor)) {
+          await supabase
+            .from('players')
+            .update({ invested_amount: investor.invested_amount + action.amount })
+            .eq('id', investor.id);
+        }
+        break;
+
+      case 'call_bluff':
+        const bluffer = players.find(p => p.id === action.targetPlayerId);
+        const caller = players.find(p => p.id === action.playerId);
+        if (bluffer && caller && bluffer.cards) {
+          const hasCard = bluffer.cards.includes(action.claimedCard);
+
+          if (hasCard) {
+            const callerAvailable = getAvailableMoney(caller);
+            if (callerAvailable >= 100) {
+              await supabase
+                .from('players')
+                .update({ money: caller.money - 100 })
+                .eq('id', caller.id);
+              await supabase
+                .from('players')
+                .update({ money: bluffer.money + 100 })
+                .eq('id', bluffer.id);
+            } else {
+              const newCards = [...caller.cards];
+              newCards.pop();
+              await supabase
+                .from('players')
+                .update({ cards: newCards })
+                .eq('id', caller.id);
+            }
+          } else {
+            const blufferAvailable = getAvailableMoney(bluffer);
+            if (blufferAvailable >= 100) {
+              await supabase
+                .from('players')
+                .update({ money: bluffer.money - 100 })
+                .eq('id', bluffer.id);
+              await supabase
+                .from('players')
+                .update({ money: caller.money + 100 })
+                .eq('id', caller.id);
+            } else {
+              const newCards = [...bluffer.cards];
+              newCards.pop();
+              await supabase
+                .from('players')
+                .update({ cards: newCards })
+                .eq('id', bluffer.id);
+            }
+          }
         }
         break;
 
       case 'pass':
         break;
+
+      case 'duel_card':
+        break;
     }
 
-    const nextPlayerIndex = (gameRoom.current_phase.currentPlayerIndex! + 1) % players.length;
-    const allPlayersActed = nextPlayerIndex === 0;
+    if (action.type !== 'call_bluff' && action.type !== 'duel_card') {
+      const nextPlayerIndex = (gameRoom.current_phase.currentPlayerIndex! + 1) % players.length;
+      const allPlayersActed = nextPlayerIndex === 0;
 
-    if (allPlayersActed) {
-      let nextStatus = gameRoom.status;
-      let nextPhase = { ...gameRoom.current_phase };
+      if (allPlayersActed) {
+        let nextStatus = gameRoom.status;
+        let nextPhase = { ...gameRoom.current_phase };
 
-      if (gameRoom.status === 'transaction_1') {
-        nextStatus = 'transaction_2';
-        nextPhase = { round: 2, phase: 'transaction', currentPlayerIndex: 0 };
-      } else if (gameRoom.status === 'transaction_2') {
-        nextStatus = 'duel';
-        nextPhase = {
-          phase: 'duel',
-          duelists: [players[0].id, players[1].id]
-        };
+        if (gameRoom.status === 'transaction_1') {
+          nextStatus = 'transaction_2';
+          nextPhase = { round: 2, phase: 'transaction', currentPlayerIndex: 0 };
+        } else if (gameRoom.status === 'transaction_2') {
+          nextStatus = 'duel';
+          nextPhase = {
+            phase: 'duel',
+            duelists: [players[0].id, players[1].id]
+          };
+        }
+
+        await supabase
+          .from('game_rooms')
+          .update({
+            status: nextStatus,
+            current_phase: nextPhase
+          })
+          .eq('id', gameRoom.id);
+      } else {
+        await supabase
+          .from('game_rooms')
+          .update({
+            current_phase: {
+              ...gameRoom.current_phase,
+              currentPlayerIndex: nextPlayerIndex
+            }
+          })
+          .eq('id', gameRoom.id);
       }
-
-      await supabase
-        .from('game_rooms')
-        .update({
-          status: nextStatus,
-          current_phase: nextPhase
-        })
-        .eq('id', gameRoom.id);
-    } else {
-      await supabase
-        .from('game_rooms')
-        .update({
-          current_phase: {
-            ...gameRoom.current_phase,
-            currentPlayerIndex: nextPlayerIndex
-          }
-        })
-        .eq('id', gameRoom.id);
     }
   };
 

@@ -4,9 +4,9 @@ export function getDuelWinner(card1: CardType, card2: CardType): 'player1' | 'pl
   if (card1 === card2) return 'tie';
 
   const wins: Record<CardType, CardType[]> = {
-    'K': ['Q', '7'],
-    'Q': ['J', '7'],
-    'J': ['K', '7'],
+    'K': ['Q'],
+    'Q': ['J'],
+    'J': ['K'],
     'A': ['K', 'Q', 'J', '7'],
     '7': ['4'],
     '4': []
@@ -38,14 +38,21 @@ export function generateRoomCode(): string {
 }
 
 export function dealCards(playerCount: number): CardType[][] {
-  const deck: CardType[] = ['K', 'Q', 'J', 'A', '7', '4'];
+  const deck: CardType[] = [
+    'K', 'K', 'K', 'K',
+    'Q', 'Q', 'Q', 'Q',
+    'J', 'J', 'J', 'J',
+    'A', 'A',
+    '7', '7', '7',
+    '4', '4', '4'
+  ];
+
+  const shuffled = [...deck].sort(() => Math.random() - 0.5);
   const hands: CardType[][] = Array(playerCount).fill(null).map(() => []);
 
-  for (let i = 0; i < 4; i++) {
-    for (let p = 0; p < playerCount; p++) {
-      const randomIndex = Math.floor(Math.random() * deck.length);
-      hands[p].push(deck[randomIndex]);
-    }
+  for (let p = 0; p < playerCount; p++) {
+    hands[p].push(shuffled[p * 2]);
+    hands[p].push(shuffled[p * 2 + 1]);
   }
 
   return hands;

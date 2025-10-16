@@ -445,7 +445,9 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
       playerId: currentPlayer.id,
       targetPlayerId: target.playerId,
       claimedCard: target.claimedCard,
-      context: target.type // 'tax' or 'block_tax' or others
+      context: target.type, // 'tax' or 'block_tax' or others
+      // Include taxerId when calling bluff against a block_tax to help turn logic
+      taxerId: target.type === 'block_tax' ? target.taxerId : undefined
     });
 
     setShowBluffModal(false);
@@ -979,8 +981,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
               </span>
             )}
           </h2>
-          
-          {/* Debug info */}
 
           <div className="flex flex-wrap gap-4 justify-center">
             {currentPlayer.cards && currentPlayer.cards.length > 0 ? (
@@ -1005,31 +1005,53 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
             ) : (
               <p className="text-slate-400">No cards in hand</p>
             )}
+          </div>
 
-            {/* Duel Confirmation UI */}
-            {currentPhase === 'duel' && room.current_phase?.duelists?.includes(currentPlayer.id) && (selectedDuelCard || duelCardConfirmed) && (
-              <div className="mt-6 p-4 bg-slate-800 rounded-lg border border-slate-600">
-                {!duelCardConfirmed ? (
-                  <div className="text-center">
-                    <p className="text-white mb-4">
-                      Selected: {selectedDuelCard} ({CARDS[selectedDuelCard!].name})
-                    </p>
-                    <button
-                      onClick={handleDuelCardConfirm}
-                      className="px-6 py-3 bg-green-600 hover:bg-green-500 text-white font-bold rounded-lg transition-all"
-                    >
-                      CONFIRM CARD
-                    </button>
-                  </div>
-                ) : (
-                  <div className="text-center">
-                    <p className="text-green-400 font-bold">
-                      ✓ Card confirmed! Waiting for other players...
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
+          {currentPhase === 'duel' && room.current_phase?.duelists?.includes(currentPlayer.id) && (selectedDuelCard || duelCardConfirmed) && (
+            <div className="mt-6 p-4 bg-slate-800 rounded-lg border border-slate-600">
+              {!duelCardConfirmed ? (
+                <div className="text-center">
+                  <p className="text-white mb-4">
+                    Selected: {selectedDuelCard} ({CARDS[selectedDuelCard!].name})
+                  </p>
+                  <button
+                    onClick={handleDuelCardConfirm}
+                    className="px-6 py-3 bg-green-600 hover:bg-green-500 text-white font-bold rounded-lg transition-all"
+                  >
+                    CONFIRM CARD
+                  </button>
+                </div>
+              ) : (
+                <div className="text-center">
+                  <p className="text-green-400 font-bold">
+                    ✓ Card confirmed! Waiting for other players...
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="mt-6">
+            <h3 className="text-slate-300 text-sm font-semibold mb-2">
+              CLAIM ANY CARD (BLUFF ALLOWED)
+            </h3>
+            <div className="flex flex-wrap gap-3 justify-center">
+              {(['K','Q','J','A','7','4'] as CardType[]).map((type) => (
+                <GameCard
+                  key={type}
+                  card={type}
+                  isSelected={claimedCard === type}
+                  onClick={() => handleClaimCard(type)}
+                  disabled={
+                    !isMyTurn ||
+                    currentPhase === 'duel' ||
+                    showTaxResponse ||
+                    canCallBluff
+                  }
+                  size="medium"
+                />
+              ))}
+            </div>
           </div>
         </div>
       </div>

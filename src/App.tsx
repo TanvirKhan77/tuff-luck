@@ -579,11 +579,10 @@ function App() {
           const hasCard = bluffer.cards.includes(action.claimedCard);
 
           if (hasCard) {
-            // Bluff call was WRONG - caller loses $100 or a card
+            // WRONG: caller pays $100 or loses a card
             const callerAvailable = getAvailableMoney(caller);
             let lostMoney = false;
             let lostCard = false;
-            
             if (callerAvailable >= 100) {
               await supabase
                 .from('players')
@@ -593,7 +592,6 @@ function App() {
             } else {
               // Lose a card if can't pay $100 - show card selection modal
               if (caller.id === currentPlayerId) {
-                // Show card loss selection modal for the caller
                 setCardLossSelection({
                   reason: 'bluff_call_failed',
                   callerName: caller.player_name,
@@ -603,7 +601,6 @@ function App() {
               lostCard = true;
             }
 
-            // Show bluff result dialog
             setBluffResultDialog({
               blufferName: bluffer.player_name,
               callerName: caller.player_name,
@@ -631,19 +628,22 @@ function App() {
                 .eq('id', bluffer.id);
             }
           } else {
-            // Bluff call was CORRECT - bluffer loses $100 or a card
+            // CORRECT: bluffer pays $100 or loses a card
             const blufferAvailable = getAvailableMoney(bluffer);
             let lostMoney = false;
             let lostCard = false;
-            
+
+            // Track the bluffer's money after the $100 penalty (if it applies)
+            let blufferMoneyAfterPenalty = bluffer.money;
+
             if (blufferAvailable >= 100) {
               await supabase
                 .from('players')
                 .update({ money: bluffer.money - 100 })
                 .eq('id', bluffer.id);
+              blufferMoneyAfterPenalty -= 100;
               lostMoney = true;
             } else {
-              // Lose a card if can't pay $100
               const newCards = [...bluffer.cards];
               newCards.pop();
               await supabase
@@ -653,7 +653,6 @@ function App() {
               lostCard = true;
             }
 
-            // Show bluff result dialog
             setBluffResultDialog({
               blufferName: bluffer.player_name,
               callerName: caller.player_name,
@@ -663,36 +662,36 @@ function App() {
               lostCard
             });
 
-            // If calling bluff against a block_tax and the block was fake, re-charge the tax
+            // Re-charge tax if this was a fake block against Shark tax
             if (action.context === 'block_tax') {
               const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
               const taxAmount = lastTax?.charges && bluffer ? (lastTax.charges[bluffer.id] || 0) : 0;
               const taxer = players.find(p => p.id === lastTax?.playerId);
 
               if (taxer && taxAmount > 0) {
-                // Deduct the original tax amount from the bluffer (who was trying to avoid paying)
-                // Note: $100 bluff penalty is already applied above in the general bluff call logic
+                // Apply tax re-charge on top of any $100 penalty already applied
                 await supabase
                   .from('players')
-                  .update({ money: bluffer.money - taxAmount })
+                  .update({ money: blufferMoneyAfterPenalty - taxAmount })
                   .eq('id', bluffer.id);
-                
-                // Give the tax money to the taxer
+
                 await supabase
                   .from('players')
                   .update({ money: taxer.money + taxAmount })
                   .eq('id', taxer.id);
-                
-                // Show dialog to the bluffer if they're the current player
+
                 if (bluffer.id === currentPlayerId) {
                   showDialog({
                     type: 'tax',
                     title: 'BLUFF CALLED!',
-                    message: `${caller.player_name} called your bluff! You didn't have a Shark card and must pay the tax of $${taxAmount} PLUS the $100 bluff call penalty!`,
+                    message: `${caller.player_name} called your bluff! You didn't have a Shark and must pay the tax of $${taxAmount} PLUS the $100 penalty!`,
                     targetPlayer: bluffer.player_name,
-                    amount: taxAmount + 100
+                    amount: taxAmount + (lostMoney ? 100 : 0)
                   });
                 }
+
+                // Attach taxerId to the call_bluff action to make response tracking consistent
+                action.taxerId = lastTax.playerId;
               }
             }
 

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
-import { supabase, GameRoom, Player } from './lib/supabase';
+import { supabase, GameRoom, Player, CardType } from './lib/supabase';
 import { generateRoomCode, dealCards, generateFreshCards, generateDuelSchedule } from './lib/gameLogic';
+
 import GameLobby from './components/GameLobby';
 import WaitingRoom from './components/WaitingRoom';
 import GameBoard from './components/GameBoard';
@@ -908,8 +909,9 @@ function App() {
           const p1 = players.find(p => p.id === myPair[0])!;
           const p2 = players.find(p => p.id === myPair[1])!;
 
-          const replaceRevealedCard = async (player: Player, revealedCard: string) => {
+          const replaceRevealedCard = async (player: Player, revealedCard: CardType) => {
             if (!player.cards?.length) return;
+            const { generateFreshCards } = await import('./lib/gameLogic');
             const replacement = generateFreshCards(1)[0];
             const idx = player.cards.indexOf(revealedCard);
             if (idx >= 0) {

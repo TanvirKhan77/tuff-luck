@@ -14,6 +14,8 @@ if (!supabaseUrl || !supabaseAnonKey) {
   console.error('VITE_SUPABASE_ANON_KEY=your_supabase_anon_key');
 }
 
+export const SUPABASE_ENV_READY = !!supabaseUrl && !!supabaseAnonKey;
+
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 export type CardType = 'K' | 'Q' | 'J' | 'A' | '7' | '4';

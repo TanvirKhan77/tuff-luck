@@ -4,9 +4,9 @@ export function getDuelWinner(card1: CardType, card2: CardType): 'player1' | 'pl
   if (card1 === card2) return 'tie';
 
   const wins: Record<CardType, CardType[]> = {
-    'K': ['Q'],
-    'Q': ['J'],
-    'J': ['K'],
+    'K': ['Q', '7'],
+    'Q': ['J', '7'],
+    'J': ['K', '7'],
     'A': ['K', 'Q', 'J', '7'],
     '7': ['4'],
     '4': []
@@ -101,52 +101,19 @@ export function generateFreshCards(count: number): CardType[] {
 }
 
 export function determineDuelWinner(duelActions: { card: CardType; playerId: string }[], players: any[]): { playerId: string, loserId: string } | null {
-  if (duelActions.length < 2) return null;
+  // Expecting pair-based duels: exactly 2 actions
+  if (duelActions.length !== 2) return null;
 
-  // Card hierarchy: K beats Q, Q beats J, J beats K, A beats all (except 4), 4 draws with all (except 7), 7 beats 4
-  const beats: Record<CardType, CardType[]> = {
-    'K': ['Q'],
-    'Q': ['J'], 
-    'J': ['K'],
-    'A': ['K', 'Q', 'J', '7'],
-    '7': ['4'],
-    '4': []
-  };
+  const [a1, a2] = duelActions;
+  const outcome = getDuelWinner(a1.card, a2.card);
 
-  // Find the winner by comparing all cards
-  for (let i = 0; i < duelActions.length; i++) {
-    let isWinner = true;
-    for (let j = 0; j < duelActions.length; j++) {
-      if (i === j) continue;
-      
-      const card1: CardType = duelActions[i].card;
-      const card2: CardType = duelActions[j].card;
-      
-      // If card2 beats card1, then card1 is not a winner
-      if (beats[card2].includes(card1)) {
-        isWinner = false;
-        break;
-      }
-    }
-    
-    if (isWinner) {
-      // Find a loser (any card that doesn't beat the winner)
-      const winnerCard: CardType = duelActions[i].card;
-      for (let j = 0; j < duelActions.length; j++) {
-        if (i === j) continue;
-        const loserCard: CardType = duelActions[j].card;
-        if (!beats[winnerCard].includes(loserCard)) {
-          return {
-            playerId: duelActions[i].playerId,
-            loserId: duelActions[j].playerId
-          };
-        }
-      }
-    }
+  if (outcome === 'player1') {
+    return { playerId: a1.playerId, loserId: a2.playerId };
   }
-
-  // If no clear winner (all cards draw with each other), return null
-  return null;
+  if (outcome === 'player2') {
+    return { playerId: a2.playerId, loserId: a1.playerId };
+  }
+  return null; // tie
 }
 
 // NEW: Round-robin pair generator (circle method)

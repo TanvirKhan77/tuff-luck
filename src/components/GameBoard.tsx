@@ -89,10 +89,10 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
       }
     }
   }, [cardSelection, onCardSelectionChange, players, currentPlayer.cards]);
-  const isMyTurn = room.current_phase?.currentPlayerIndex === currentPlayer.player_index;
-  const currentPhase = room.status;
   const activePlayers = players.filter(p => p.is_active);
   const currentTurnPlayer = activePlayers[room.current_phase?.currentPlayerIndex || 0];
+  const isMyTurn = currentTurnPlayer?.id === currentPlayer.id;
+  const currentPhase = room.status;
 
   // Derive latest broadcast action from room for shared prompts
   const phaseActions = room.current_phase?.actions || [];
@@ -820,7 +820,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                                   playerId: currentPlayer.id,
                                   targetPlayerId: block.playerId,
                                   claimedCard: 'K',
-                                  context: 'block_tax'
+                                  context: 'block_tax',
+                                  taxerId: block.taxerId
                                 });
                               }}
                               className="flex-1 px-3 py-1 bg-red-600 hover:bg-red-500 text-white text-xs font-bold rounded transition-all"
@@ -833,7 +834,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                                   type: 'ignore_block',
                                   playerId: currentPlayer.id,
                                   targetPlayerId: block.playerId,
-                                  context: 'block_tax'
+                                  context: 'block_tax',
+                                  taxerId: block.taxerId
                                 });
                               }}
                               className="flex-1 px-3 py-1 bg-slate-600 hover:bg-slate-500 text-white text-xs font-bold rounded transition-all"

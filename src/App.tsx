@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { supabase, GameRoom, Player } from './lib/supabase';
+import { supabase, GameRoom, Player, CardType } from './lib/supabase';
 import { generateRoomCode, dealCards, generateFreshCards, generateDuelSchedule } from './lib/gameLogic';
 import GameLobby from './components/GameLobby';
 import WaitingRoom from './components/WaitingRoom';
@@ -533,38 +533,43 @@ function App() {
 
       case 'pay_tax': {
         const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
-        const taxAmount =
-          lastTax?.charges && currentPlayer ? (lastTax.charges[currentPlayer.id] || 0) : 0;
+        const taxerId = lastTax?.playerId;
+        const charge = lastTax?.charges?.[currentPlayer.id] || 0;
 
         // If a correct bluff cancelled this tax, skip payment
         const taxCancelled = [...existingActions].reverse().find(
           (a) =>
             a.type === 'call_bluff' &&
             a.context === 'tax' &&
-            a.taxerId === lastTax?.playerId &&
+            a.taxerId === taxerId &&
             a.wasCorrect === true
         );
         if (taxCancelled) {
-          newActions = [...existingActions, action];
+          newActions = [...existingActions, { ...action, taxerId }];
           break;
         }
 
-        if (taxAmount > 0) {
+        // Respect available money only (secured funds excluded)
+        const available = getAvailableMoney(currentPlayer);
+        const amountToPay = Math.min(charge, Math.max(available, 0));
+
+        if (amountToPay > 0) {
           await supabase
             .from('players')
-            .update({ money: currentPlayer.money - taxAmount })
+            .update({ money: currentPlayer.money - amountToPay })
             .eq('id', currentPlayer.id);
 
-          const taxer = players.find((p) => p.id === lastTax?.playerId);
+          const taxer = players.find((p) => p.id === taxerId);
           if (taxer) {
             await supabase
               .from('players')
-              .update({ money: taxer.money + taxAmount })
+              .update({ money: taxer.money + amountToPay })
               .eq('id', taxer.id);
           }
         }
 
-        newActions = [...existingActions, action];
+        // Tag with taxerId for turn accounting
+        newActions = [...existingActions, { ...action, taxerId, amount: amountToPay }];
         break;
       }
 
@@ -911,7 +916,7 @@ function App() {
           const replaceRevealedCard = async (player: Player, revealedCard: string) => {
             if (!player.cards?.length) return;
             const replacement = generateFreshCards(1)[0];
-            const idx = player.cards.indexOf(revealedCard);
+            const idx = player.cards.indexOf(revealedCard as CardType);
             if (idx >= 0) {
               const newHand = [...player.cards];
               newHand[idx] = replacement;
@@ -1065,36 +1070,65 @@ function App() {
     // Check if we need to advance turn after tax resolution
     const shouldAdvanceTurn = () => {
       const lastTax = [...newActions].reverse().find(a => a.type === 'tax');
-      if (lastTax) {
-        const taxerId = lastTax.playerId;
-        const taxedPlayers = Object.keys(lastTax.charges || {});
-
-        // Count responses linked to this tax (pay, block, bluff, or ignore)
-        const responses = newActions.filter(
-          (a) =>
-            (a.type === 'pay_tax' ||
-              a.type === 'block_tax' ||
-              a.type === 'call_bluff' ||
-              a.type === 'ignore_block') &&
-            a.taxerId === taxerId
-        );
-
-        // Advance only when all taxed players have responded
-        return responses.length >= taxedPlayers.length;
-      }
-
-      // For ignore_blocks action, attacker explicitly ends turn
+      // Attacker explicitly ends turn
       if (action.type === 'ignore_blocks') {
         return true;
       }
 
-      // Do not auto-advance on call_bluff of block_tax;
-      // allow tax collection phase accounting to handle advancement
-      if (action.type === 'call_bluff') {
-        if (action.context === 'block_steal') {
-          return true;
-        }
-        return false;
+      if (lastTax) {
+        const taxerId = lastTax.playerId;
+        // Only include players with a positive charge
+        const taxedPlayers = Object.entries(lastTax.charges || {})
+          .filter(([_, amt]) => (amt as number) > 0)
+          .map(([pid]) => pid);
+
+        // Per-player resolution: pay, call bluff on attacker, or block resolved (bluff resolved or ignored)
+        const isResolved = (taxedId: string) => {
+          const hasPayed = newActions.some(
+            a => a.type === 'pay_tax' && a.taxerId === taxerId && a.playerId === taxedId
+          );
+
+          const calledBluffOnTax = newActions.some(
+            a =>
+              a.type === 'call_bluff' &&
+              a.context === 'tax' &&
+              a.taxerId === taxerId &&
+              a.playerId === taxedId &&
+              typeof a.wasCorrect !== 'undefined'
+          );
+
+          const blocked = newActions.find(
+            a => a.type === 'block_tax' && a.taxerId === taxerId && a.playerId === taxedId
+          );
+
+          const ignoredBlock = newActions.some(
+            a =>
+              a.type === 'ignore_block' &&
+              a.context === 'block_tax' &&
+              a.taxerId === taxerId &&
+              a.targetPlayerId === taxedId
+          );
+
+          const bluffResolvedOnBlock = newActions.some(
+            a =>
+              a.type === 'call_bluff' &&
+              a.context === 'block_tax' &&
+              a.taxerId === taxerId &&
+              a.targetPlayerId === taxedId &&
+              typeof a.wasCorrect !== 'undefined'
+          );
+
+          // If there was a block, consider it resolved only when either ignored or bluff resolved
+          if (blocked) {
+            return ignoredBlock || bluffResolvedOnBlock;
+          }
+
+          // Resolved by payment or bluff call on attacker
+          return hasPayed || calledBluffOnTax;
+        };
+
+        const allResolved = taxedPlayers.every(isResolved);
+        return allResolved;
       }
 
       // Normal advancement for other actions
@@ -1107,14 +1141,16 @@ function App() {
         'tax',
         'block_steal',
         'ignore_blocks',
-        'ignore_block'
+        'ignore_block',
+        'call_bluff'
       ].includes(action.type);
     };
 
     // Progress turn only for primary actions; reactions should not advance turn.
     // Don't advance turn for tax until all players have responded
     if (shouldAdvanceTurn()) {
-      const nextPlayerIndex = (gameRoom.current_phase.currentPlayerIndex! + 1) % players.length;
+      const activePlayers = players.filter(p => p.is_active);
+      const nextPlayerIndex = (gameRoom.current_phase.currentPlayerIndex! + 1) % activePlayers.length;
       const allPlayersActed = nextPlayerIndex === 0;
 
       if (allPlayersActed) {
@@ -1126,8 +1162,7 @@ function App() {
           nextPhase = { round: 2, phase: 'transaction', currentPlayerIndex: 0, actions: newActions };
         } else if (gameRoom.status === 'transaction_2') {
           nextStatus = 'duel';
-          // Round-robin duel schedule
-          const duelists = players.map(p => p.id);
+          const duelists = activePlayers.map(p => p.id);
           const schedule = generateDuelSchedule(duelists);
           nextPhase = {
             phase: 'duel',
@@ -1139,7 +1174,6 @@ function App() {
             actions: []
           } as any;
         } else if (gameRoom.status === 'duel') {
-          // Do not auto-finish here; duel phase advances inside 'duel_card' case
           nextStatus = 'duel';
           nextPhase = { ...nextPhase };
         }

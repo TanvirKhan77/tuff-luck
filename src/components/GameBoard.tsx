@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { Player, GameRoom, CardType, CARDS } from '../lib/supabase';
 import { getCardIcon } from '../lib/gameLogic';
 import GameCard from './GameCard';
-import { Shield, AlertTriangle, TrendingUp } from 'lucide-react';
+import { Shield, AlertTriangle, TrendingUp, LogOut } from 'lucide-react';
 import { Copy, Check } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
@@ -50,10 +50,17 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
 
   // Room code copy state and handler MUST be inside the component
   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
-  const copyRoomCode = () => {
-    navigator.clipboard.writeText(room.code);
+  const copyRoomCode = async () => {
+    await navigator.clipboard.writeText(room.code);
     setRoomCodeCopied(true);
     setTimeout(() => setRoomCodeCopied(false), 1500);
+  };
+
+  const handleExit = () => {
+    const ok = window.confirm('Exit the game?');
+    if (ok) {
+      window.location.reload();
+    }
   };
 
   // Handle card loss selection from App.tsx
@@ -750,8 +757,16 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
               <p className="text-emerald-500 font-bold">{getPhaseDisplay()}</p>
             </div>
             <div className="text-right">
-              <div className="text-slate-400 text-sm">POT</div>
-              <div className="text-3xl font-black text-yellow-500">${room.pot}</div>
+              {/* Exit icon button above room code */}
+              <div className="flex justify-end">
+                <button
+                  onClick={handleExit}
+                  className="inline-flex items-center gap-2 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-slate-300 rounded-full border border-slate-700 transition-colors"
+                  title="Exit"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
               {/* Always show room code with copy */}
               <div className="mt-3 inline-flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-full border border-slate-700">
                 <span className="text-slate-400 text-xs font-semibold">ROOM</span>

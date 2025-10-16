@@ -1159,7 +1159,7 @@ function App() {
 
         if (gameRoom.status === 'transaction_1') {
           nextStatus = 'transaction_2';
-          nextPhase = { round: 2, phase: 'transaction', currentPlayerIndex: 0, actions: newActions };
+          nextPhase = { round: 2, phase: 'transaction', currentPlayerIndex: 0, actions: [] };
         } else if (gameRoom.status === 'transaction_2') {
           nextStatus = 'duel';
           const duelists = activePlayers.map(p => p.id);

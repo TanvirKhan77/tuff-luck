@@ -832,6 +832,28 @@ function App() {
           // Mark outcome for downstream checks
           action.wasCorrect = true;
 
+          // Show steal canceled dialog for correct Rebel bluff
+          if (action.context === 'steal' && action.claimedCard === '7') {
+            action.stealCancelled = true;
+
+            if (caller.id === currentPlayerId) {
+              showDialog({
+                type: 'steal',
+                title: 'STEAL CANCELED!',
+                message: `You called ${bluffer.player_name}'s bluff. The steal is canceled.`,
+                targetPlayer: caller.player_name
+              });
+            }
+            if (bluffer.id === currentPlayerId) {
+              showDialog({
+                type: 'steal',
+                title: 'STEAL CANCELED!',
+                message: `${caller.player_name} called your bluff. You can't steal their cards.`,
+                targetPlayer: bluffer.player_name
+              });
+            }
+          }
+
           // If calling bluff against a block_steal and the block was fake, proceed with steal
           if (action.context === 'block_steal') {
             // Find the original steal action
@@ -1103,6 +1125,11 @@ function App() {
     const lastTax = [...newActions].reverse().find(a => a.type === 'tax');
     // Attacker explicitly ends turn
     if (action.type === 'ignore_blocks') {
+      return true;
+    }
+
+    // NEW: Correct bluff on Rebel steal cancels the steal and ends the thief's turn
+    if (action.type === 'call_bluff' && action.context === 'steal' && action.wasCorrect === true) {
       return true;
     }
 

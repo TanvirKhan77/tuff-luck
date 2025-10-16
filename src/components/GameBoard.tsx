@@ -99,10 +99,15 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   const lastAction = phaseActions.length > 0 ? phaseActions[phaseActions.length - 1] : null;
   const lastTaxIndex = phaseActions.reduce((pos, a, idx) => (a.type === 'tax' ? idx : pos), -1);
   const lastTaxAction = lastTaxIndex !== -1 ? phaseActions[lastTaxIndex] : null;
+  // Include call_bluff as a valid tax response
   const hasRespondedToLastTax =
     lastTaxIndex !== -1
       ? phaseActions.slice(lastTaxIndex + 1).some(
-          (a) => (a.type === 'block_tax' || a.type === 'pay_tax') && a.playerId === currentPlayer.id
+          (a) =>
+            ((a.type === 'block_tax' || a.type === 'pay_tax') && a.playerId === currentPlayer.id) ||
+            (a.type === 'call_bluff' &&
+              a.playerId === currentPlayer.id &&
+              (a.context === 'tax' || a.context === 'block_tax'))
         )
       : false;
   const showTaxResponse =
@@ -436,7 +441,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   };
 
   const handleCallBluff = () => {
-    // Use either local pendingAction or broadcast action (for tax/block)
     const target = pendingAction || callBluffContextAction;
     if (!target) return;
 
@@ -445,9 +449,14 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
       playerId: currentPlayer.id,
       targetPlayerId: target.playerId,
       claimedCard: target.claimedCard,
-      context: target.type, // 'tax' or 'block_tax' or others
-      // Include taxerId when calling bluff against a block_tax to help turn logic
-      taxerId: target.type === 'block_tax' ? target.taxerId : undefined
+      context: target.type,
+      // Tag taxer for tax-phase accounting
+      taxerId:
+        target.type === 'block_tax'
+          ? target.taxerId
+          : target.type === 'tax'
+          ? target.playerId
+          : undefined
     });
 
     setShowBluffModal(false);

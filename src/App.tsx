@@ -514,25 +514,41 @@ function App() {
 
       case 'block_tax': {
         // Record that this player blocked the tax (taxer may call bluff)
+        // Link to the most recent taxer so turn accounting can track responses
+        const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
+        if (lastTax) {
+          action.taxerId = lastTax.playerId;
+        }
         // No money changes here since tax wasn't deducted upfront
         newActions = [...existingActions, action];
         break;
       }
 
       case 'pay_tax': {
-        // Actually deduct the tax money when player chooses to pay
         const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
-        const taxAmount = lastTax?.charges && currentPlayer ? (lastTax.charges[currentPlayer.id] || 0) : 0;
-        
+        const taxAmount =
+          lastTax?.charges && currentPlayer ? (lastTax.charges[currentPlayer.id] || 0) : 0;
+
+        // If a correct bluff cancelled this tax, skip payment
+        const taxCancelled = [...existingActions].reverse().find(
+          (a) =>
+            a.type === 'call_bluff' &&
+            a.context === 'tax' &&
+            a.taxerId === lastTax?.playerId &&
+            a.wasCorrect === true
+        );
+        if (taxCancelled) {
+          newActions = [...existingActions, action];
+          break;
+        }
+
         if (taxAmount > 0) {
-          // Deduct money from payer
           await supabase
             .from('players')
             .update({ money: currentPlayer.money - taxAmount })
             .eq('id', currentPlayer.id);
-          
-          // Give money to taxer
-          const taxer = players.find(p => p.id === lastTax.playerId);
+
+          const taxer = players.find((p) => p.id === lastTax?.playerId);
           if (taxer) {
             await supabase
               .from('players')
@@ -540,8 +556,7 @@ function App() {
               .eq('id', taxer.id);
           }
         }
-        
-        // Record that this player responded to the tax prompt
+
         newActions = [...existingActions, action];
         break;
       }
@@ -573,196 +588,263 @@ function App() {
       }
 
       case 'call_bluff': {
+        // Persist outcome + link it to taxer for turn accounting
         const bluffer = players.find(p => p.id === action.targetPlayerId);
         const caller = players.find(p => p.id === action.playerId);
-        if (bluffer && caller && bluffer.cards) {
-          const hasCard = bluffer.cards.includes(action.claimedCard);
+        const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
+        if (!caller || !bluffer || !bluffer.cards) {
+          newActions = [...existingActions, action];
+          break;
+        }
+        if (action.context === 'tax' && lastTax) {
+          // Attach taxer for turn-advance accounting
+          action.taxerId = lastTax.playerId;
+        }
 
-          if (hasCard) {
-            // WRONG: caller pays $100 or loses a card
-            const callerAvailable = getAvailableMoney(caller);
-            let lostMoney = false;
-            let lostCard = false;
-            if (callerAvailable >= 100) {
+        const hasCard = bluffer.cards.includes(action.claimedCard);
+
+        if (hasCard) {
+          // WRONG CALL: caller pays $100 or loses a card
+          const callerAvailable = caller.money - caller.insurance_amount - caller.invested_amount;
+          let lostMoney = false;
+          let lostCard = false;
+          if (callerAvailable >= 100) {
+            await supabase
+              .from('players')
+              .update({ money: caller.money - 100 })
+              .eq('id', caller.id);
+            lostMoney = true;
+          } else {
+            // Lose a card (not secured money)
+            if (caller.id === currentPlayerId) {
+              setCardLossSelection({
+                reason: 'bluff_call_failed',
+                callerName: caller.player_name,
+                targetName: bluffer.player_name
+              });
+            }
+            lostCard = true;
+          }
+
+          setBluffResultDialog({
+            blufferName: bluffer.player_name,
+            callerName: caller.player_name,
+            wasCorrect: false,
+            loserName: caller.player_name,
+            lostMoney,
+            lostCard
+          });
+
+          // If the wrong call was against attacker’s tax and attacker really has a Shark:
+          // attacker (bluffer) collects tax from the caller and their revealed Shark is replaced
+          if (action.context === 'tax' && lastTax && action.claimedCard === 'K') {
+            const taxAmount = lastTax.charges?.[caller.id] || 0;
+            const taxer = bluffer; // bluffer is the attacker (taxer)
+
+            if (taxAmount > 0) {
               await supabase
                 .from('players')
-                .update({ money: caller.money - 100 })
+                .update({ money: caller.money - taxAmount })
                 .eq('id', caller.id);
-              lostMoney = true;
-            } else {
-              // Lose a card if can't pay $100 - show card selection modal
-              if (caller.id === currentPlayerId) {
-                setCardLossSelection({
-                  reason: 'bluff_call_failed',
-                  callerName: caller.player_name,
-                  targetName: bluffer.player_name
+
+              await supabase
+                .from('players')
+                .update({ money: taxer.money + taxAmount })
+                .eq('id', taxer.id);
+            }
+
+            // Replace revealed Shark on attacker
+            const { generateFreshCards } = await import('./lib/gameLogic');
+            const replacementCard = generateFreshCards(1)[0];
+            const newCards = bluffer.cards.map((c, i) =>
+              c === 'K' && i === bluffer.cards.indexOf('K') ? replacementCard : c
+            );
+            await supabase.from('players').update({ cards: newCards }).eq('id', bluffer.id);
+
+            // Tag for downstream turn logic
+            action.taxerId = lastTax.playerId;
+          }
+
+          // If the wrong call was attacker calling bluff against a legitimate Block Shark:
+          // attacker loses $100 but still collects tax from blocker; blocker’s Shark is replaced
+          if (action.context === 'block_tax' && lastTax && action.claimedCard === 'K') {
+            const blocker = bluffer; // bluffer is the blocker here
+            const taxer = caller; // caller is attacker
+            const taxAmount = lastTax.charges?.[blocker.id] || 0;
+
+            if (taxAmount > 0) {
+              await supabase
+                .from('players')
+                .update({ money: blocker.money - taxAmount })
+                .eq('id', blocker.id);
+
+              await supabase
+                .from('players')
+                .update({ money: taxer.money + taxAmount })
+                .eq('id', taxer.id);
+            }
+
+            // Replace revealed Shark on blocker
+            const { generateFreshCards } = await import('./lib/gameLogic');
+            const replacementCard = generateFreshCards(1)[0];
+            const newCards = blocker.cards.map((c, i) =>
+              c === 'K' && i === blocker.cards.indexOf('K') ? replacementCard : c
+            );
+            await supabase.from('players').update({ cards: newCards }).eq('id', blocker.id);
+
+            action.taxerId = lastTax.playerId;
+          }
+
+          // Mark outcome for downstream checks
+          action.wasCorrect = false;
+
+          // Special handling for Rebel steal: If bluff call was wrong on a steal, 
+          // the thief must reveal the card and replace it, but still proceed with steal
+          if (action.claimedCard === '7' && action.context === 'steal') {
+            // Generate a fresh card to replace the revealed Rebel
+            const { generateFreshCards } = await import('./lib/gameLogic');
+            const replacementCard = generateFreshCards(1)[0];
+            
+            // Replace the revealed Rebel card with a new card
+            const thiefNewCards = bluffer.cards.map(card => 
+              card === action.claimedCard ? replacementCard : card
+            );
+            
+            await supabase
+              .from('players')
+              .update({ cards: thiefNewCards })
+              .eq('id', bluffer.id);
+          }
+        } else {
+          // CORRECT CALL: bluffer pays $100 or loses a card
+          const blufferAvailable = bluffer.money - bluffer.insurance_amount - bluffer.invested_amount;
+          let lostMoney = false;
+          let lostCard = false;
+
+          let blufferMoneyAfterPenalty = bluffer.money;
+          if (blufferAvailable >= 100) {
+            await supabase
+              .from('players')
+              .update({ money: bluffer.money - 100 })
+              .eq('id', bluffer.id);
+            blufferMoneyAfterPenalty -= 100;
+            lostMoney = true;
+          } else {
+            const newCards = [...bluffer.cards];
+            newCards.pop();
+            await supabase
+              .from('players')
+              .update({ cards: newCards })
+              .eq('id', bluffer.id);
+            lostCard = true;
+          }
+
+          setBluffResultDialog({
+            blufferName: bluffer.player_name,
+            callerName: caller.player_name,
+            wasCorrect: true,
+            loserName: bluffer.player_name,
+            lostMoney,
+            lostCard
+          });
+
+          // Correct call against a fake Block Shark → reapply tax + $100 penalty (already in place)
+          if (action.context === 'block_tax' && lastTax) {
+            const taxAmount = lastTax.charges?.[bluffer.id] || 0;
+            const taxer = players.find(p => p.id === lastTax.playerId);
+            if (taxer && taxAmount > 0) {
+              await supabase
+                .from('players')
+                .update({ money: blufferMoneyAfterPenalty - taxAmount })
+                .eq('id', bluffer.id);
+
+              await supabase
+                .from('players')
+                .update({ money: taxer.money + taxAmount })
+                .eq('id', taxer.id);
+
+              if (bluffer.id === currentPlayerId) {
+                showDialog({
+                  type: 'tax',
+                  title: 'BLUFF CALLED!',
+                  message: `${caller.player_name} called your bluff! You didn't have a Shark and must pay the tax of $${taxAmount} PLUS the $100 penalty!`,
+                  targetPlayer: bluffer.player_name,
+                  amount: taxAmount + (lostMoney ? 100 : 0)
                 });
               }
-              lostCard = true;
+
+              action.taxerId = lastTax.playerId;
             }
+          }
 
-            setBluffResultDialog({
-              blufferName: bluffer.player_name,
-              callerName: caller.player_name,
-              wasCorrect: false,
-              loserName: caller.player_name,
-              lostMoney,
-              lostCard
-            });
+          // Correct bluff on attacker’s tax → attacker loses $100 and collects no tax
+          if (action.context === 'tax' && lastTax) {
+            action.taxerId = lastTax.playerId;
+            action.taxCancelled = true;
+          }
 
-            // Special handling for Rebel steal: If bluff call was wrong on a steal, 
-            // the thief must reveal the card and replace it, but still proceed with steal
-            if (action.claimedCard === '7' && action.context === 'steal') {
-              // Generate a fresh card to replace the revealed Rebel
-              const { generateFreshCards } = await import('./lib/gameLogic');
-              const replacementCard = generateFreshCards(1)[0];
-              
-              // Replace the revealed Rebel card with a new card
-              const thiefNewCards = bluffer.cards.map(card => 
-                card === action.claimedCard ? replacementCard : card
-              );
-              
-              await supabase
-                .from('players')
-                .update({ cards: thiefNewCards })
-                .eq('id', bluffer.id);
-            }
-          } else {
-            // CORRECT: bluffer pays $100 or loses a card
-            const blufferAvailable = getAvailableMoney(bluffer);
-            let lostMoney = false;
-            let lostCard = false;
+          // Mark outcome for downstream checks
+          action.wasCorrect = true;
 
-            // Track the bluffer's money after the $100 penalty (if it applies)
-            let blufferMoneyAfterPenalty = bluffer.money;
+          // If calling bluff against a block_steal and the block was fake, proceed with steal
+          if (action.context === 'block_steal') {
+            // Find the original steal action
+            const stealAction = [...existingActions].reverse().find(a => 
+              a.type === 'steal' && 
+              a.playerId === caller.id && 
+              a.targetId === bluffer.id &&
+              a.claimedCard === '7'
+            );
 
-            if (blufferAvailable >= 100) {
-              await supabase
-                .from('players')
-                .update({ money: bluffer.money - 100 })
-                .eq('id', bluffer.id);
-              blufferMoneyAfterPenalty -= 100;
-              lostMoney = true;
-            } else {
-              const newCards = [...bluffer.cards];
-              newCards.pop();
-              await supabase
-                .from('players')
-                .update({ cards: newCards })
-                .eq('id', bluffer.id);
-              lostCard = true;
-            }
-
-            setBluffResultDialog({
-              blufferName: bluffer.player_name,
-              callerName: caller.player_name,
-              wasCorrect: true,
-              loserName: bluffer.player_name,
-              lostMoney,
-              lostCard
-            });
-
-            // Re-charge tax if this was a fake block against Shark tax
-            if (action.context === 'block_tax') {
-              const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
-              const taxAmount = lastTax?.charges && bluffer ? (lastTax.charges[bluffer.id] || 0) : 0;
-              const taxer = players.find(p => p.id === lastTax?.playerId);
-
-              if (taxer && taxAmount > 0) {
-                // Apply tax re-charge on top of any $100 penalty already applied
-                await supabase
-                  .from('players')
-                  .update({ money: blufferMoneyAfterPenalty - taxAmount })
-                  .eq('id', bluffer.id);
-
-                await supabase
-                  .from('players')
-                  .update({ money: taxer.money + taxAmount })
-                  .eq('id', taxer.id);
-
-                if (bluffer.id === currentPlayerId) {
-                  showDialog({
-                    type: 'tax',
-                    title: 'BLUFF CALLED!',
-                    message: `${caller.player_name} called your bluff! You didn't have a Shark and must pay the tax of $${taxAmount} PLUS the $100 penalty!`,
-                    targetPlayer: bluffer.player_name,
-                    amount: taxAmount + (lostMoney ? 100 : 0)
-                  });
-                }
-
-                // Attach taxerId to the call_bluff action to make response tracking consistent
-                action.taxerId = lastTax.playerId;
+            if (stealAction) {
+              // Trigger card selection for the thief instead of auto-processing
+              if (caller.id === currentPlayerId) {
+                // Show card selection modal for the thief
+                setCardSelection({
+                  action: 'steal_after_bluff',
+                  targetPlayer: bluffer.player_name,
+                  amount: 2
+                });
               }
             }
+          }
 
-            // If calling bluff against a block_steal and the block was fake, proceed with steal
-            if (action.context === 'block_steal') {
-              // Find the original steal action
-              const stealAction = [...existingActions].reverse().find(a => 
-                a.type === 'steal' && 
-                a.playerId === caller.id && 
-                a.targetId === bluffer.id &&
-                a.claimedCard === '7'
-              );
+          // If calling bluff against an insurance claim and the claim was fake
+          if (action.context === 'insurance') {
+            // Find the original insurance action
+            const insuranceAction = [...existingActions].reverse().find(a => 
+              a.type === 'insurance' && 
+              a.playerId === bluffer.id &&
+              a.claimedCard === '4'
+            );
 
-              if (stealAction) {
-                // Trigger card selection for the thief instead of auto-processing
-                if (caller.id === currentPlayerId) {
-                  // Show card selection modal for the thief
-                  setCardSelection({
-                    action: 'steal_after_bluff',
-                    targetPlayer: bluffer.player_name,
-                    amount: 2
-                  });
-                }
-                
-                // Show dialog to target player if they're the current player
-                if (bluffer.id === currentPlayerId) {
-                  showDialog({
-                    type: 'steal',
-                    title: 'BLUFF CALLED - CARDS STOLEN!',
-                    message: `${caller.player_name} called your bluff! You didn't have a Rebel card and your cards were stolen!`,
-                    targetPlayer: bluffer.player_name,
-                    amount: bluffer.cards.length
-                  });
-                }
-              }
-            }
-
-            // If calling bluff against an insurance claim and the claim was fake
-            if (action.context === 'insurance') {
-              // Find the original insurance action
-              const insuranceAction = [...existingActions].reverse().find(a => 
-                a.type === 'insurance' && 
-                a.playerId === bluffer.id &&
-                a.claimedCard === '4'
-              );
-
-              if (insuranceAction) {
-                // Remove the insurance amount from the bluffer
-                const insuranceAmount = insuranceAction.amount || 0;
-                await supabase
-                  .from('players')
-                  .update({ 
-                    money: bluffer.money - insuranceAmount,
-                    insurance_amount: 0 
-                  })
-                  .eq('id', bluffer.id);
-                
-                // Show dialog to the bluffer if they're the current player
-                if (bluffer.id === currentPlayerId) {
-                  showDialog({
-                    type: 'insurance',
-                    title: 'BLUFF CALLED!',
-                    message: `${caller.player_name} called your bluff! You didn't have a Shield card and lost your insurance of $${insuranceAmount}!`,
-                    targetPlayer: bluffer.player_name,
-                    amount: insuranceAmount
-                  });
-                }
+            if (insuranceAction) {
+              // Remove the insurance amount from the bluffer
+              const insuranceAmount = insuranceAction.amount || 0;
+              await supabase
+                .from('players')
+                .update({ 
+                  money: bluffer.money - insuranceAmount,
+                  insurance_amount: 0 
+                })
+                .eq('id', bluffer.id);
+              
+              // Show dialog to the bluffer if they're the current player
+              if (bluffer.id === currentPlayerId) {
+                showDialog({
+                  type: 'insurance',
+                  title: 'BLUFF CALLED!',
+                  message: `${caller.player_name} called your bluff! You didn't have a Shield card and lost your insurance of $${insuranceAmount}!`,
+                  targetPlayer: bluffer.player_name,
+                  amount: insuranceAmount
+                });
               }
             }
           }
         }
+
+        // NEW: Persist bluff call into phase actions so UI/turn logic sees it
+        newActions = [...existingActions, action];
         break;
       }
 
@@ -859,37 +941,51 @@ function App() {
 
     // Check if we need to advance turn after tax resolution
     const shouldAdvanceTurn = () => {
-      // Check if there's a pending tax that needs responses
       const lastTax = [...newActions].reverse().find(a => a.type === 'tax');
       if (lastTax) {
         const taxerId = lastTax.playerId;
         const taxedPlayers = Object.keys(lastTax.charges || {});
-        
-        // Check if all taxed players have responded
-        const responses = newActions.filter(a => 
-          (a.type === 'pay_tax' || a.type === 'block_tax' || a.type === 'call_bluff' || a.type === 'ignore_block') &&
-          a.taxerId === taxerId
+
+        // Count responses linked to this tax (pay, block, bluff, or ignore)
+        const responses = newActions.filter(
+          (a) =>
+            (a.type === 'pay_tax' ||
+              a.type === 'block_tax' ||
+              a.type === 'call_bluff' ||
+              a.type === 'ignore_block') &&
+            a.taxerId === taxerId
         );
-        
-        // If all taxed players have responded, advance turn
+
+        // Advance only when all taxed players have responded
         return responses.length >= taxedPlayers.length;
       }
-      
-      // For ignore_blocks action, always advance turn (attacker ends their turn)
+
+      // For ignore_blocks action, attacker explicitly ends turn
       if (action.type === 'ignore_blocks') {
         return true;
       }
-      
-      // For call_bluff actions that resolve tax/steal conflicts, advance turn
+
+      // Do not auto-advance on call_bluff of block_tax;
+      // allow tax collection phase accounting to handle advancement
       if (action.type === 'call_bluff') {
-        if (action.context === 'block_tax' || action.context === 'block_steal') {
-          return true; // Advance turn after resolving tax/steal conflict
+        if (action.context === 'block_steal') {
+          return true;
         }
-        return false; // Don't advance turn for other bluff calls
+        return false;
       }
-      
-      // For non-tax actions, advance turn normally
-      return !['duel_card', 'block_tax', 'pay_tax', 'accept_steal', 'steal', 'tax', 'block_steal', 'ignore_blocks', 'ignore_block'].includes(action.type);
+
+      // Normal advancement for other actions
+      return ![
+        'duel_card',
+        'block_tax',
+        'pay_tax',
+        'accept_steal',
+        'steal',
+        'tax',
+        'block_steal',
+        'ignore_blocks',
+        'ignore_block'
+      ].includes(action.type);
     };
 
     // Progress turn only for primary actions; reactions should not advance turn.

@@ -173,7 +173,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   });
 
   const pendingBlocks = [...pendingTaxBlocks, ...pendingStealBlocks];
-  const canCallBluff = !!callBluffContextAction || pendingBlocks.length > 0;
+  const canCallBluff = currentPhase !== 'duel' && (!!callBluffContextAction || pendingBlocks.length > 0);
 
   // Check if we need to show card selection after steal resolution
   useEffect(() => {
@@ -465,7 +465,9 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
 
   const handleDuelCardSelect = (card: CardType) => {
     if (currentPhase !== 'duel') return;
-    const isDuelist = room.current_phase?.duelists?.includes(currentPlayer.id);
+    const pairs = room.current_phase?.duel_pairs || [];
+    const isInPair = pairs.some((pair: string[]) => pair.includes(currentPlayer.id));
+    const isDuelist = isInPair;
     if (!isDuelist || duelCardConfirmed) return;
 
     setSelectedDuelCard(card);
@@ -490,15 +492,16 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
       case 'transaction_2':
         return 'TRANSACTION ROUND 2';
       case 'duel': {
-        const duelists = room.current_phase?.duelists || [];
-        const opponents = players.filter(p => duelists.includes(p.id) && p.id !== currentPlayer.id);
-        if (opponents.length > 0) {
-          if (opponents.length === 1) {
-            return `DUEL PHASE - vs ${opponents[0].player_name}`;
-          }
-          return `DUEL PHASE - vs ${opponents.map(p => p.player_name).join(', ')}`;
-        }
-        return 'DUEL PHASE';
+        const pairs = room.current_phase?.duel_pairs || [];
+        const roundIdx = (room.current_phase?.duel_round_index ?? 0) + 1;
+        const totalRounds = (players.length - 1);
+        const myPair = pairs.find((p: string[]) => p.includes(currentPlayer.id));
+        const opponentId = myPair ? (myPair[0] === currentPlayer.id ? myPair[1] : myPair[0]) : null;
+        const opponent = players.find(p => p.id === opponentId);
+        const prefix = room.current_phase?.tiebreaker ? 'TIE-BREAKER DUEL' : 'DUEL PHASE';
+        return opponent
+          ? `${prefix} R${roundIdx}/${totalRounds} - vs ${opponent.player_name}`
+          : `${prefix} R${roundIdx}/${totalRounds}`;
       }
       default:
         return 'GAME';
@@ -1005,7 +1008,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                   }
                   disabled={
                     (currentPhase !== 'duel' && !isMyTurn) ||
-                    (currentPhase === 'duel' && !room.current_phase?.duelists?.includes(currentPlayer.id)) ||
+                    (currentPhase === 'duel' && !room.current_phase?.duel_pairs?.some((pair: string[]) => pair.includes(currentPlayer.id))) ||
                     (currentPhase !== 'duel' && isMyTurn && (showTaxResponse || canCallBluff))
                   }
                   size="large"
@@ -1016,7 +1019,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
             )}
           </div>
 
-          {currentPhase === 'duel' && room.current_phase?.duelists?.includes(currentPlayer.id) && (selectedDuelCard || duelCardConfirmed) && (
+          {currentPhase === 'duel' && room.current_phase?.duel_pairs?.some((pair: string[]) => pair.includes(currentPlayer.id)) && (selectedDuelCard || duelCardConfirmed) && (
             <div className="mt-6 p-4 bg-slate-800 rounded-lg border border-slate-600">
               {!duelCardConfirmed ? (
                 <div className="text-center">

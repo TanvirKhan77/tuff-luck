@@ -58,6 +58,13 @@ export interface GameRoom {
     currentPlayerIndex?: number;
     duelists?: string[];
     actions?: any[];
+    // NEW: Pair-based duel scheduling
+    duel_schedule?: string[][][];     // array of rounds; each round is array of [idA,idB]
+    duel_round_index?: number;        // current round index (0-based)
+    duel_pairs?: string[][];          // current round pairs
+    pairs_resolved?: string[][];      // resolved pairs this round
+    tiebreaker?: boolean;             // when true, duel is a tie-breaker among top players
+    tie_group?: string[];             // ids in current tie group
   };
   pot: number;
   created_at: string;

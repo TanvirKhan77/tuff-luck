@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase, GameRoom, Player } from './lib/supabase';
-import { generateRoomCode, dealCards, generateFreshCards } from './lib/gameLogic';
+import { generateRoomCode, dealCards, generateFreshCards, generateDuelSchedule } from './lib/gameLogic';
 import GameLobby from './components/GameLobby';
 import WaitingRoom from './components/WaitingRoom';
 import GameBoard from './components/GameBoard';
@@ -509,6 +509,13 @@ function App() {
             .from('players')
             .update({ invested_amount: investor.invested_amount + action.amount })
             .eq('id', investor.id);
+          // Track target for pair-based payout logic
+          newActions = [...existingActions, { 
+            type: 'invest', 
+            playerId: action.playerId, 
+            targetId: action.targetId, 
+            amount: action.amount 
+          }];
         }
         break;
 
@@ -588,6 +595,11 @@ function App() {
       }
 
       case 'call_bluff': {
+        // Disallow bluff calls during duel phase
+        if (gameRoom.status === 'duel' || gameRoom.current_phase?.phase === 'duel') {
+          // Persist a no-op action for UI clarity if needed, or simply ignore
+          break;
+        }
         // Persist outcome + link it to taxer for turn accounting
         const bluffer = players.find(p => p.id === action.targetPlayerId);
         const caller = players.find(p => p.id === action.playerId);
@@ -605,14 +617,19 @@ function App() {
 
         if (hasCard) {
           // WRONG CALL: caller pays $100 or loses a card
-          const callerAvailable = caller.money - caller.insurance_amount - caller.invested_amount;
+          const callerAvailable = (caller.money ?? 0) - (caller.insurance_amount ?? 0) - (caller.invested_amount ?? 0);
           let lostMoney = false;
           let lostCard = false;
+          
+          // Track caller balance after penalty to avoid clobbering with later tax update
+          let callerMoneyAfterPenalty = caller.money;
+          
           if (callerAvailable >= 100) {
             await supabase
               .from('players')
               .update({ money: caller.money - 100 })
               .eq('id', caller.id);
+            callerMoneyAfterPenalty -= 100;
             lostMoney = true;
           } else {
             // Lose a card (not secured money)
@@ -644,12 +661,12 @@ function App() {
             if (taxAmount > 0) {
               await supabase
                 .from('players')
-                .update({ money: caller.money - taxAmount })
+                .update({ money: callerMoneyAfterPenalty - taxAmount })
                 .eq('id', caller.id);
 
               await supabase
                 .from('players')
-                .update({ money: taxer.money + taxAmount })
+                .update({ money: callerMoneyAfterPenalty + taxAmount })
                 .eq('id', taxer.id);
             }
 
@@ -860,81 +877,187 @@ function App() {
         break;
 
       case 'duel_card': {
-        // Handle duel card selection and determine winner
-        const duelists = gameRoom.current_phase?.duelists || [];
-        const duelActions = existingActions.filter(a => a.type === 'duel_card');
-        
-        console.log('Duel debug:', { 
-          duelists: duelists.length, 
-          duelActions: duelActions.length, 
-          currentAction: action 
-        });
-        
-        // Check if all duelists have selected cards
-        if (duelActions.length >= duelists.length) {
-          console.log('All duelists have selected cards, determining winner...');
-          // Determine winner using gameLogic
+        // Pair-based duel resolution
+        const phase = gameRoom.current_phase || {};
+        const duelPairs: string[][] =
+          phase.duel_pairs || phase.duel_schedule?.[phase.duel_round_index || 0] || [];
+        const myPair = duelPairs.find(pair => pair.includes(action.playerId));
+        if (!myPair) {
+          // Not scheduled to duel right now
+          newActions = [...existingActions, action];
+          break;
+        }
+        const opponentId = myPair[0] === action.playerId ? myPair[1] : myPair[0];
+
+        // Collect actions for just this pair
+        const pairActions = [...existingActions, action].filter(
+          a => a.type === 'duel_card' && (a.playerId === myPair[0] || a.playerId === myPair[1])
+        );
+        const a1 = pairActions.find(a => a.playerId === myPair[0]);
+        const a2 = pairActions.find(a => a.playerId === myPair[1]);
+
+        // Record current action
+        newActions = [...existingActions, action];
+
+        if (a1 && a2) {
+          // Determine winner using gameLogic on the pair
           const { determineDuelWinner } = await import('./lib/gameLogic');
-          const winner = determineDuelWinner(duelActions, players);
+          const pairPlayers = players.filter(p => p.id === myPair[0] || p.id === myPair[1]);
+          const result = determineDuelWinner([a1, a2], pairPlayers);
           
-          console.log('Duel winner result:', winner);
-          
-          if (winner) {
-            const winnerPlayer = players.find(p => p.id === winner.playerId);
-            const loserPlayer = players.find(p => p.id === winner.loserId);
-            const winnerAction = duelActions.find(a => a.playerId === winner.playerId);
-            const loserAction = duelActions.find(a => a.playerId === winner.loserId);
-            
-            if (winnerPlayer && loserPlayer && winnerAction && loserAction) {
-              let winnerGained = 100;
-              let investmentBonus = 0;
-              let loserLostInvestment = 0;
-              
-              // Winner gets $100
-              await supabase
-                .from('players')
-                .update({ money: winnerPlayer.money + 100 })
-                .eq('id', winnerPlayer.id);
-              
-              // Handle investment money
-              if (winnerPlayer.invested_amount > 0) {
-                // Winner doubles their invested money
-                investmentBonus = winnerPlayer.invested_amount;
-                winnerGained += investmentBonus;
-                await supabase
-                  .from('players')
-                  .update({ 
-                    money: winnerPlayer.money + 100 + winnerPlayer.invested_amount,
-                    invested_amount: 0 
-                  })
-                  .eq('id', winnerPlayer.id);
-              }
-              
-              if (loserPlayer.invested_amount > 0) {
-                // Loser loses all invested money
-                loserLostInvestment = loserPlayer.invested_amount;
-                await supabase
-                  .from('players')
-                  .update({ invested_amount: 0 })
-                  .eq('id', loserPlayer.id);
+          const p1 = players.find(p => p.id === myPair[0])!;
+          const p2 = players.find(p => p.id === myPair[1])!;
+
+          const replaceRevealedCard = async (player: Player, revealedCard: string) => {
+            if (!player.cards?.length) return;
+            const replacement = generateFreshCards(1)[0];
+            const idx = player.cards.indexOf(revealedCard);
+            if (idx >= 0) {
+              const newHand = [...player.cards];
+              newHand[idx] = replacement;
+              await supabase.from('players').update({ cards: newHand }).eq('id', player.id);
+            }
+          };
+
+          const settleInvestments = async (winnerId: string | null, loserId: string | null, isDraw: boolean) => {
+            // Payout investors based on invest actions targeting the pair
+            const investActions = newActions.filter(a => a.type === 'invest') as Array<{ playerId: string; targetId: string; amount: number }>;
+            const investorsOnWinner = !winnerId ? [] : investActions.filter(a => a.targetId === winnerId);
+            const investorsOnLoser = !loserId ? [] : investActions.filter(a => a.targetId === loserId);
+            const pairInvestors = investActions.filter(a => a.targetId === myPair[0] || a.targetId === myPair[1]);
+
+            if (winnerId && !isDraw) {
+              // Winner gets +$100
+              const winner = players.find(p => p.id === winnerId)!;
+              await supabase.from('players').update({ money: winner.money + 100 }).eq('id', winner.id);
+
+              // Double investments for anyone who invested on the winner (including self if targetId === playerId)
+              for (const ia of investorsOnWinner) {
+                const investor = players.find(p => p.id === ia.playerId)!;
+                if (investor.invested_amount > 0) {
+                  await supabase
+                    .from('players')
+                    .update({ money: investor.money + investor.invested_amount, invested_amount: 0 })
+                    .eq('id', investor.id);
+                }
               }
 
-              // Show duel result dialog
-              setDuelResultDialog({
-                winnerName: winnerPlayer.player_name,
-                loserName: loserPlayer.player_name,
-                winnerCard: winnerAction.card,
-                loserCard: loserAction.card,
-                winnerGained,
-                investmentBonus,
-                loserLostInvestment
-              });
+              // All investments on loser are lost
+              for (const ia of investorsOnLoser) {
+                const investor = players.find(p => p.id === ia.playerId)!;
+                if (investor.invested_amount > 0) {
+                  await supabase.from('players').update({ invested_amount: 0 }).eq('id', investor.id);
+                }
+              }
+            } else {
+              // Draw: all pair-related investments are lost
+              for (const ia of pairInvestors) {
+                const investor = players.find(p => p.id === ia.playerId)!;
+                if (investor.invested_amount > 0) {
+                  await supabase.from('players').update({ invested_amount: 0 }).eq('id', investor.id);
+                }
+              }
             }
+          };
+
+          if (result && result.playerId && result.loserId) {
+            const winnerPlayer = players.find(p => p.id === result.playerId)!;
+            const loserPlayer = players.find(p => p.id === result.loserId)!;
+            const winnerAction = a1.playerId === result.playerId ? a1 : a2;
+            const loserAction = a1.playerId === result.loserId ? a1 : a2;
+
+            await settleInvestments(winnerPlayer.id, loserPlayer.id, false);
+            await replaceRevealedCard(p1, a1.card);
+            await replaceRevealedCard(p2, a2.card);
+
+            setDuelResultDialog({
+              winnerName: winnerPlayer.player_name,
+              loserName: loserPlayer.player_name,
+              winnerCard: winnerAction.card,
+              loserCard: loserAction.card,
+              winnerGained: 100,
+              investmentBonus: 0,
+              loserLostInvestment: 0
+            });
+          } else {
+            // Draw: no $100 payout, lose all pair-related investments
+            await settleInvestments(null, null, true);
+            await replaceRevealedCard(p1, a1.card);
+            await replaceRevealedCard(p2, a2.card);
+            setDuelResultDialog({
+              winnerName: 'DRAW',
+              loserName: 'DRAW',
+              winnerCard: a1.card,
+              loserCard: a2.card,
+              winnerGained: 0,
+              investmentBonus: 0,
+              loserLostInvestment: 0
+            });
+          }
+
+          // Mark pair as resolved
+          const resolved = [...(phase.pairs_resolved || [])];
+          const already = resolved.find(pr => (pr[0] === myPair[0] && pr[1] === myPair[1]) || (pr[0] === myPair[1] && pr[1] === myPair[0]));
+          if (!already) resolved.push(myPair);
+
+          await supabase
+            .from('game_rooms')
+            .update({
+              current_phase: { 
+                ...phase, 
+                actions: newActions, 
+                pairs_resolved: resolved 
+              }
+            })
+            .eq('id', gameRoom.id);
+
+          // If all pairs resolved for this round, advance cycle
+          const allResolved = resolved.length >= duelPairs.length;
+          if (allResolved) {
+            const roundIndex = phase.duel_round_index || 0;
+            const schedule = phase.duel_schedule || [];
+            const nextRoundIndex = roundIndex + 1;
+
+            // Determine next status: either next transaction cycle or end/tie-breaker
+            let nextStatus: 'transaction_1' | 'duel' | 'finished' = 'transaction_1';
+            let nextPhase: any = { round: 1, phase: 'transaction', currentPlayerIndex: 0, actions: [] };
+
+            if (nextRoundIndex < schedule.length) {
+              // More duel rounds remain → go back to transactions
+              nextPhase.duel_round_index = nextRoundIndex;
+              nextPhase.duel_schedule = schedule;
+            } else {
+              // Completed all duel rounds; check tie-breaker
+              const topMoney = Math.max(...players.map(p => p.money));
+              const tieGroup = players.filter(p => p.money === topMoney).map(p => p.id);
+
+              if (tieGroup.length > 1 && tieGroup.length <= 3) {
+                const tieSchedule = generateDuelSchedule(tieGroup);
+                nextStatus = 'duel';
+                nextPhase = {
+                  phase: 'duel',
+                  tiebreaker: true,
+                  tie_group: tieGroup,
+                  duel_schedule: tieSchedule,
+                  duel_round_index: 0,
+                  duel_pairs: tieSchedule[0],
+                  pairs_resolved: [],
+                  actions: []
+                };
+              } else {
+                // Winner by highest amount
+                nextStatus = 'finished';
+                nextPhase = { ...phase, winner: players.find(p => p.money === topMoney)?.id, actions: newActions };
+              }
+            }
+
+            await supabase
+              .from('game_rooms')
+              .update({ status: nextStatus, current_phase: nextPhase })
+              .eq('id', gameRoom.id);
           }
         }
-        
-        // Add duel card action to track it
-        newActions = [...existingActions, action];
+
         break;
       }
     }
@@ -1003,20 +1126,22 @@ function App() {
           nextPhase = { round: 2, phase: 'transaction', currentPlayerIndex: 0, actions: newActions };
         } else if (gameRoom.status === 'transaction_2') {
           nextStatus = 'duel';
-          // All players participate in duel
+          // Round-robin duel schedule
           const duelists = players.map(p => p.id);
+          const schedule = generateDuelSchedule(duelists);
           nextPhase = {
             phase: 'duel',
-            duelists: duelists,
-            actions: newActions
+            duelists,
+            duel_schedule: schedule,
+            duel_round_index: 0,
+            duel_pairs: schedule[0],
+            pairs_resolved: [],
+            actions: []
           } as any;
         } else if (gameRoom.status === 'duel') {
-          nextStatus = 'finished';
-          // Determine winner by highest money
-          const winner = players.reduce((prev, current) => 
-            (prev.money > current.money) ? prev : current
-          );
-          nextPhase = { ...nextPhase, winner: winner.id } as any;
+          // Do not auto-finish here; duel phase advances inside 'duel_card' case
+          nextStatus = 'duel';
+          nextPhase = { ...nextPhase };
         }
 
         await supabase

@@ -1259,6 +1259,25 @@ function App() {
     setJoinError(''); // Clear any join errors
   };
 
+  const handleExitRoom = async () => {
+    try {
+      if (currentPlayer) {
+        await supabase
+          .from('players')
+          .update({ is_active: false })
+          .eq('id', currentPlayer.id);
+      }
+    } finally {
+      // Clear local app state and detach from room
+      setAppState('lobby');
+      setGameRoom(null);
+      setPlayers([]);
+      setCurrentPlayer(null);
+      setCurrentPlayerId('');
+      setJoinError('');
+    }
+  };
+
   const showDialog = (dialog: {
     type: 'lawsuit' | 'tax' | 'steal' | 'bribe' | 'invest' | 'insurance';
     title: string;
@@ -1328,6 +1347,7 @@ function App() {
         isHost={gameRoom.host_id === currentPlayerId}
         onStartGame={handleStartGame}
         currentPlayerId={currentPlayerId}
+        onExitRoom={handleExitRoom}
       />
     );
   }
@@ -1347,6 +1367,7 @@ function App() {
           onCardLossSelectionChange={setCardLossSelection}
           cardSelection={cardSelection}
           onCardSelectionChange={setCardSelection}
+          onExitRoom={handleExitRoom}
         />
         
         {/* Dialog Overlay */}

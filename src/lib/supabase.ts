@@ -65,6 +65,7 @@ export interface GameRoom {
     pairs_resolved?: string[][];      // resolved pairs this round
     tiebreaker?: boolean;             // when true, duel is a tie-breaker among top players
     tie_group?: string[];             // ids in current tie group
+    winner?: string;                  // winner player ID when game is finished
   };
   pot: number;
   created_at: string;

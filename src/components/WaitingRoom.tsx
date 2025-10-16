@@ -2,15 +2,18 @@ import { useState } from 'react';
 import { Copy, Check, Crown, Users } from 'lucide-react';
 import { Player } from '../lib/supabase';
 
+// In WaitingRoom.tsx, accept onExitRoom and render an Exit Room button
+// so players can leave before or during waiting (anytime).
 interface WaitingRoomProps {
   roomCode: string;
   players: Player[];
   isHost: boolean;
   onStartGame: () => void;
   currentPlayerId: string;
+  onExitRoom: () => void;
 }
 
-export default function WaitingRoom({ roomCode, players, isHost, onStartGame, currentPlayerId }: WaitingRoomProps) {
+export default function WaitingRoom({ roomCode, players, isHost, onStartGame, currentPlayerId, onExitRoom }: WaitingRoomProps) {
   const [copied, setCopied] = useState(false);
 
   const copyRoomCode = () => {

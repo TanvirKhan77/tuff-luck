@@ -23,9 +23,10 @@ interface GameBoardProps {
     amount: number;
   } | null;
   onCardSelectionChange?: (selection: any) => void;
+  onExitRoom: () => void;
 }
 
-export default function GameBoard({ room, players, currentPlayer, onAction, cardLossSelection, onCardLossSelectionChange, cardSelection, onCardSelectionChange }: GameBoardProps) {
+export default function GameBoard({ room, players, currentPlayer, onAction, cardLossSelection, onCardLossSelectionChange, cardSelection, onCardSelectionChange, onExitRoom }: GameBoardProps) {
   const [claimedCard, setClaimedCard] = useState<CardType | null>(null);
   const [targetPlayer, setTargetPlayer] = useState<string | null>(null);
   const [showActionModal, setShowActionModal] = useState(false);
@@ -46,6 +47,12 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   const [cardLossContext, setCardLossContext] = useState<{
     reason: string;
     callerName: string;
+  } | null>(null);
+  const [showDuelRoundDialog, setShowDuelRoundDialog] = useState(false);
+  const [duelRoundInfo, setDuelRoundInfo] = useState<{
+    roundNumber: number;
+    totalRounds: number;
+    isTiebreaker: boolean;
   } | null>(null);
 
   // Room code copy state and handler MUST be inside the component
@@ -68,6 +75,29 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
       onCardLossSelectionChange(null);
     }
   }, [cardLossSelection, onCardLossSelectionChange]);
+
+  // Handle duel round dialog
+  useEffect(() => {
+    const currentPhase = room.status;
+    const phase = room.current_phase;
+    
+    if (currentPhase === 'duel' && phase?.phase === 'duel') {
+      const roundIndex = phase.duel_round_index || 0;
+      const schedule = phase.duel_schedule || [];
+      const totalRounds = schedule.length;
+      const isTiebreaker = phase.tiebreaker || false;
+      
+      // Show dialog when duel round starts (round index 0 or when advancing to next round)
+      if (roundIndex === 0 || !showDuelRoundDialog) {
+        setDuelRoundInfo({
+          roundNumber: roundIndex + 1,
+          totalRounds,
+          isTiebreaker
+        });
+        setShowDuelRoundDialog(true);
+      }
+    }
+  }, [room.status, room.current_phase?.phase, room.current_phase?.duel_round_index, room.current_phase?.duel_schedule, room.current_phase?.tiebreaker]);
 
   // Handle card selection for steal after bluff call
   useEffect(() => {
@@ -246,12 +276,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
 
   const handleClaimCard = (card: CardType) => {
     if (!isMyTurn || currentPhase === 'duel') return;
-    
-    // Don't allow card claiming during tax/bluff resolution
-    if (showTaxResponse || canCallBluff) {
-      return;
-    }
-    
     setClaimedCard(card);
     setShowActionModal(true);
   };
@@ -486,6 +510,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   };
 
   const getPhaseDisplay = () => {
+    // Prefer status, but fall back to current_phase for resilience
     switch (currentPhase) {
       case 'transaction_1':
         return 'TRANSACTION ROUND 1';
@@ -503,8 +528,23 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
           ? `${prefix} R${roundIdx}/${totalRounds} - vs ${opponent.player_name}`
           : `${prefix} R${roundIdx}/${totalRounds}`;
       }
-      default:
+      case 'finished':
+        return 'GAME OVER';
+      case 'waiting':
+        return 'WAITING ROOM';
+      default: {
+        // Fallback via current_phase values
+        if (room.current_phase?.phase === 'transaction') {
+          return room.current_phase?.round === 2 ? 'TRANSACTION ROUND 2' : 'TRANSACTION ROUND 1';
+        }
+        if (room.current_phase?.phase === 'duel') {
+          const roundIdx = (room.current_phase?.duel_round_index ?? 0) + 1;
+          const totalRounds = (players.length - 1);
+          const prefix = room.current_phase?.tiebreaker ? 'TIE-BREAKER DUEL' : 'DUEL PHASE';
+          return `${prefix} R${roundIdx}/${totalRounds}`;
+        }
         return 'GAME';
+      }
     }
   };
 
@@ -750,10 +790,20 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
               <p className="text-emerald-500 font-bold">{getPhaseDisplay()}</p>
             </div>
             <div className="text-right">
-              <div className="text-slate-400 text-sm">POT</div>
-              <div className="text-3xl font-black text-yellow-500">${room.pot}</div>
+              {/* Exit room icon - positioned above room code */}
+              <div className="flex justify-end mb-2">
+                <button
+                  onClick={onExitRoom}
+                  className="text-red-500 hover:text-red-400 transition-colors"
+                  title="Exit room"
+                >
+                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+                  </svg>
+                </button>
+              </div>
               {/* Always show room code with copy */}
-              <div className="mt-3 inline-flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-full border border-slate-700">
+              <div className="inline-flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-full border border-slate-700">
                 <span className="text-slate-400 text-xs font-semibold">ROOM</span>
                 <span className="text-sm font-black text-emerald-500 tracking-widest">{room.code}</span>
                 <button
@@ -772,7 +822,22 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
           </div>
         </div>
 
-        {currentTurnPlayer && !isMyTurn && currentPhase !== 'duel' && (
+        {/* Winner banner when finished */}
+        {currentPhase === 'finished' && (
+          <div className="bg-emerald-500/10 border-2 border-emerald-500 rounded-xl p-4 mb-6">
+            <p className="text-emerald-500 font-bold text-center">
+              {(() => {
+                const winnerId = room.current_phase?.winner;
+                const winner =
+                  players.find(p => p.id === winnerId) ||
+                  players.reduce((a, b) => (a.money >= b.money ? a : b));
+                return `${winner.player_name} WON`;
+              })()}
+            </p>
+          </div>
+        )}
+
+        {currentTurnPlayer && !isMyTurn && currentPhase !== 'duel' && currentPhase !== 'finished' && (
           <div className="bg-yellow-500/10 border-2 border-yellow-500 rounded-xl p-4 mb-6">
             <p className="text-yellow-500 font-bold text-center">
               {currentTurnPlayer.player_name}'s Turn
@@ -987,7 +1052,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
         <div className="bg-slate-800 rounded-2xl shadow-2xl p-6 border border-slate-700">
           <h2 className="text-xl font-bold text-white mb-4 flex items-center gap-2">
             YOUR HAND
-            {isMyTurn && currentPhase !== 'duel' && (
+            {isMyTurn && currentPhase !== 'duel' && currentPhase !== 'finished' && (
               <span className="text-sm bg-yellow-500 text-slate-900 px-3 py-1 rounded-full font-black animate-pulse">
                 YOUR TURN - CLAIM A CARD
               </span>
@@ -1008,8 +1073,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                   }
                   disabled={
                     (currentPhase !== 'duel' && !isMyTurn) ||
-                    (currentPhase === 'duel' && !room.current_phase?.duel_pairs?.some((pair: string[]) => pair.includes(currentPlayer.id))) ||
-                    (currentPhase !== 'duel' && isMyTurn && (showTaxResponse || canCallBluff))
+                    (currentPhase === 'duel' && !room.current_phase?.duelists?.includes(currentPlayer.id)) ||
+                    (currentPhase === 'finished')
                   }
                   size="large"
                 />
@@ -1057,8 +1122,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                   disabled={
                     !isMyTurn ||
                     currentPhase === 'duel' ||
-                    showTaxResponse ||
-                    canCallBluff
+                    currentPhase === 'finished'
                   }
                   size="medium"
                 />
@@ -1204,6 +1268,38 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                 className="w-full py-2 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-lg transition-all"
               >
                 CANCEL
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Duel Round Dialog */}
+      {showDuelRoundDialog && duelRoundInfo && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
+          <div className="bg-slate-800 rounded-2xl p-8 max-w-md w-full border-2 border-orange-500 shadow-2xl">
+            <div className="text-center">
+              <div className="text-6xl mb-4">⚔️</div>
+              <h3 className="text-3xl font-bold text-white mb-4">
+                {duelRoundInfo.isTiebreaker ? 'TIEBREAKER DUEL' : 'DUEL ROUND'}
+              </h3>
+              <p className="text-slate-300 mb-6 text-lg">
+                {duelRoundInfo.isTiebreaker 
+                  ? 'Final showdown between tied players!'
+                  : `Round ${duelRoundInfo.roundNumber} of ${duelRoundInfo.totalRounds}`
+                }
+              </p>
+              <p className="text-slate-400 mb-8 text-sm">
+                {duelRoundInfo.isTiebreaker
+                  ? 'The winner takes it all!'
+                  : 'Choose your cards wisely - winners advance!'
+                }
+              </p>
+              <button
+                onClick={() => setShowDuelRoundDialog(false)}
+                className="w-full py-3 bg-gradient-to-r from-orange-600 to-orange-700 hover:from-orange-500 hover:to-orange-600 text-white font-bold rounded-lg transition-all"
+              >
+                LET'S DUEL!
               </button>
             </div>
           </div>

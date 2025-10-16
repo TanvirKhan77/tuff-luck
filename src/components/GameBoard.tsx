@@ -510,6 +510,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
           ? `${prefix} R${roundIdx}/${totalRounds} - vs ${opponent.player_name}`
           : `${prefix} R${roundIdx}/${totalRounds}`;
       }
+      case 'finished':
+        return 'GAME OVER';
       default:
         return 'GAME';
     }
@@ -787,7 +789,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
           </div>
         </div>
 
-        {currentTurnPlayer && !isMyTurn && currentPhase !== 'duel' && (
+        {currentTurnPlayer && !isMyTurn && currentPhase !== 'duel' && currentPhase !== 'finished' && (
           <div className="bg-yellow-500/10 border-2 border-yellow-500 rounded-xl p-4 mb-6">
             <p className="text-yellow-500 font-bold text-center">
               {currentTurnPlayer.player_name}'s Turn
@@ -1004,7 +1006,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
         <div className="bg-slate-800 rounded-2xl shadow-2xl p-6 border border-slate-700">
           <h2 className="text-xl font-bold text-white mb-4 flex items-center gap-2">
             YOUR HAND
-            {isMyTurn && currentPhase !== 'duel' && (
+            {isMyTurn && currentPhase !== 'duel' && currentPhase !== 'finished' && (
               <span className="text-sm bg-yellow-500 text-slate-900 px-3 py-1 rounded-full font-black animate-pulse">
                 YOUR TURN - CLAIM A CARD
               </span>
@@ -1026,7 +1028,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                   disabled={
                     (currentPhase !== 'duel' && !isMyTurn) ||
                     (currentPhase === 'duel' && !room.current_phase?.duel_pairs?.some((pair: string[]) => pair.includes(currentPlayer.id))) ||
-                    (currentPhase !== 'duel' && isMyTurn && (showTaxResponse || canCallBluff))
+                    (currentPhase !== 'duel' && isMyTurn && (showTaxResponse || canCallBluff)) ||
+                    currentPhase === 'finished'
                   }
                   size="large"
                 />
@@ -1075,7 +1078,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                     !isMyTurn ||
                     currentPhase === 'duel' ||
                     showTaxResponse ||
-                    canCallBluff
+                    canCallBluff ||
+                    currentPhase === 'finished'
                   }
                   size="medium"
                 />

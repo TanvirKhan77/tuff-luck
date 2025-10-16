@@ -398,16 +398,40 @@ function App() {
         break;
 
       case 'bribe':
+        // Q: Break insurance ($25) — unsecure insured funds back to money
         const bribeTarget = players.find(p => p.id === action.targetId);
-        if (bribeTarget && bribeTarget.insurance_amount > 0) {
-          await supabase
-            .from('players')
-            .update({ insurance_amount: 0 })
-            .eq('id', bribeTarget.id);
-          await supabase
-            .from('players')
-            .update({ money: currentPlayer.money - 25 })
-            .eq('id', currentPlayer.id);
+        const attacker = players.find(p => p.id === action.playerId);
+        if (bribeTarget && attacker && attacker.money >= 25) {
+          const insured = bribeTarget.insurance_amount || 0;
+
+          if (insured > 0) {
+            // Unsecure: move insured funds back to available money
+            await supabase
+              .from('players')
+              .update({ money: bribeTarget.money + insured, insurance_amount: 0 })
+              .eq('id', bribeTarget.id);
+
+            // Charge bribe fee to attacker
+            await supabase
+              .from('players')
+              .update({ money: attacker.money - 25 })
+              .eq('id', attacker.id);
+          }
+
+          // Persist bribe for history and bluff
+          newActions = [
+            ...existingActions,
+            {
+              ...action,
+              // claimedCard is already 'Q' from UI
+              fee: insured > 0 ? 25 : 0,
+              unsecure_amount: insured,
+              targetPlayerName: bribeTarget.player_name,
+            },
+          ];
+        } else {
+          // Invalid attempt: record for visibility
+          newActions = [...existingActions, action];
         }
         break;
 
@@ -871,13 +895,16 @@ function App() {
       }
 
       case 'chicken_out':
-        // Player chickens out and gains $25
+        // Player chickens out and gains $25, then end turn
         const chickenPlayer = players.find(p => p.id === action.playerId);
         if (chickenPlayer) {
           await supabase
             .from('players')
             .update({ money: chickenPlayer.money + 25 })
             .eq('id', chickenPlayer.id);
+
+          // Persist action for visibility in phase history
+          newActions = [...existingActions, { ...action, amount: 25 }];
         }
         break;
 
@@ -1069,13 +1096,17 @@ function App() {
 
     // Check if we need to advance turn after tax resolution
     const shouldAdvanceTurn = () => {
-      const lastTax = [...newActions].reverse().find(a => a.type === 'tax');
-      // Attacker explicitly ends turn
-      if (action.type === 'ignore_blocks') {
-        return true;
-      }
+    // Explicitly end turn on chicken_out, regardless of pending prompts
+    if (action.type === 'chicken_out') {
+      return true;
+    }
+    const lastTax = [...newActions].reverse().find(a => a.type === 'tax');
+    // Attacker explicitly ends turn
+    if (action.type === 'ignore_blocks') {
+      return true;
+    }
 
-      if (lastTax) {
+    if (lastTax) {
         const taxerId = lastTax.playerId;
         // Only include players with a positive charge
         const taxedPlayers = Object.entries(lastTax.charges || {})

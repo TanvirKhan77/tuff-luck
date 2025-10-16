@@ -179,7 +179,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
     allBluffCalls: phaseActions.filter(a => a.type === 'call_bluff')
   });
 
-  const pendingBlocks = [...pendingTaxBlocks, ...pendingStealBlocks];
+  // Only consider tax blocks; steal no longer supports block UI
+  const pendingBlocks = [...pendingTaxBlocks];
   const canCallBluff = currentPhase !== 'duel' && (!!callBluffContextAction || pendingBlocks.length > 0);
 
   // Check if we need to show card selection after steal resolution
@@ -223,7 +224,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
           action.type === 'call_bluff' && 
           action.targetPlayerId === currentPlayer.id &&
           action.claimedCard === '7' &&
-          action.context === 'steal'
+          action.context === 'steal' &&
+          action.wasCorrect === false
         );
         
         console.log('Recent bluff call found:', recentBluffCall);
@@ -430,20 +432,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
       type: 'accept_steal',
       playerId: currentPlayer.id,
       thiefId: target.playerId
-    });
-  };
-
-  const handleBlockSteal = () => {
-    const target = callBluffContextAction;
-    if (!target) return;
-
-    // Allow players to fake block - they can pretend to have a Rebel
-    // The thief can call their bluff if they don't actually have one
-    onAction({
-      type: 'block_steal',
-      playerId: currentPlayer.id,
-      thiefId: target.playerId,
-      claimedCard: '7'
     });
   };
 
@@ -906,12 +894,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
             
             {callBluffContextAction && callBluffContextAction.type === 'steal' ? (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <button
-                  onClick={() => handleBlockSteal()}
-                  className="py-3 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-500 hover:to-blue-600 text-white font-bold rounded-lg transition-all"
-                >
-                  BLOCK STEAL
-                </button>
                 <button
                   onClick={() => setShowBluffModal(true)}
                   className="py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"

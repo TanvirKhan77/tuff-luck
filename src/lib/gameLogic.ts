@@ -81,3 +81,70 @@ export function getCardIcon(cardType: CardType): string {
   };
   return icons[cardType];
 }
+
+export function generateFreshCards(count: number): CardType[] {
+  // Create a full deck
+  const deck: CardType[] = [
+    'K', 'K', 'K', 'K',
+    'Q', 'Q', 'Q', 'Q',
+    'J', 'J', 'J', 'J',
+    'A', 'A',
+    '7', '7', '7',
+    '4', '4', '4'
+  ];
+
+  // Shuffle the deck
+  const shuffled = [...deck].sort(() => Math.random() - 0.5);
+  
+  // Return the requested number of cards
+  return shuffled.slice(0, count);
+}
+
+export function determineDuelWinner(duelActions: any[], players: any[]): { playerId: string, loserId: string } | null {
+  if (duelActions.length < 2) return null;
+
+  // Card hierarchy: K beats Q, Q beats J, J beats K, A beats all (except 4), 4 draws with all (except 7), 7 beats 4
+  const beats: Record<CardType, CardType[]> = {
+    'K': ['Q'],
+    'Q': ['J'], 
+    'J': ['K'],
+    'A': ['K', 'Q', 'J', '7'],
+    '7': ['4'],
+    '4': []
+  };
+
+  // Find the winner by comparing all cards
+  for (let i = 0; i < duelActions.length; i++) {
+    let isWinner = true;
+    for (let j = 0; j < duelActions.length; j++) {
+      if (i === j) continue;
+      
+      const card1 = duelActions[i].card;
+      const card2 = duelActions[j].card;
+      
+      // If card2 beats card1, then card1 is not a winner
+      if (beats[card2].includes(card1)) {
+        isWinner = false;
+        break;
+      }
+    }
+    
+    if (isWinner) {
+      // Find a loser (any card that doesn't beat the winner)
+      const winnerCard = duelActions[i].card;
+      for (let j = 0; j < duelActions.length; j++) {
+        if (i === j) continue;
+        const loserCard = duelActions[j].card;
+        if (!beats[winnerCard].includes(loserCard)) {
+          return {
+            playerId: duelActions[i].playerId,
+            loserId: duelActions[j].playerId
+          };
+        }
+      }
+    }
+  }
+
+  // If no clear winner (all cards draw with each other), return null
+  return null;
+}

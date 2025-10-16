@@ -5,6 +5,7 @@ interface GameLobbyProps {
   onCreateGame: (playerName: string) => void;
   onJoinGame: (playerName: string, roomCode: string) => void;
   joinError?: string;
+  onClearJoinError: () => void;
   onEmailSignUp: (email: string, password: string) => void;
   onEmailSignIn: (email: string, password: string) => void;
   onSignOut: () => void;
@@ -12,7 +13,7 @@ interface GameLobbyProps {
   authUser: any | null;
 }
 
-export default function GameLobby({ onCreateGame, onJoinGame, joinError, onEmailSignUp, onEmailSignIn, onSignOut, onResendConfirmation, authUser }: GameLobbyProps) {
+export default function GameLobby({ onCreateGame, onJoinGame, joinError, onClearJoinError, onEmailSignUp, onEmailSignIn, onSignOut, onResendConfirmation, authUser }: GameLobbyProps) {
   const [playerName, setPlayerName] = useState('');
   const [roomCode, setRoomCode] = useState('');
   const [isJoining, setIsJoining] = useState(false);
@@ -177,7 +178,13 @@ export default function GameLobby({ onCreateGame, onJoinGame, joinError, onEmail
               <input
                 type="text"
                 value={playerName}
-                onChange={(e) => setPlayerName(e.target.value)}
+                onChange={(e) => {
+                  setPlayerName(e.target.value);
+                  // Clear join error when user starts typing
+                  if (joinError) {
+                    onClearJoinError();
+                  }
+                }}
                 placeholder="Enter your name"
                 className="w-full px-4 py-3 bg-slate-900 border-2 border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
                 onKeyDown={(e) => e.key === 'Enter' && !isJoining && handleCreate()}
@@ -209,7 +216,13 @@ export default function GameLobby({ onCreateGame, onJoinGame, joinError, onEmail
                   <input
                     type="text"
                     value={roomCode}
-                    onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+                    onChange={(e) => {
+                      setRoomCode(e.target.value.toUpperCase());
+                      // Clear join error when user starts typing
+                      if (joinError) {
+                        onClearJoinError();
+                      }
+                    }}
                     placeholder="Enter 6-digit code"
                     maxLength={6}
                     className="w-full px-4 py-3 bg-slate-900 border-2 border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors tracking-widest text-center text-xl font-bold"

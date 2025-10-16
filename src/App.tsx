@@ -394,6 +394,16 @@ function App() {
               insurance_amount: currentPlayer.insurance_amount + insuranceAmount
             })
             .eq('id', currentPlayer.id);
+
+          // Persist insurance action with claimedCard for bluff UI/logic
+          newActions = [...existingActions, { 
+            ...action, 
+            claimedCard: action.claimedCard || '4', 
+            amount: insuranceAmount 
+          }];
+        } else {
+          // Persist no-op/invalid attempt for visibility
+          newActions = [...existingActions, action];
         }
         break;
 
@@ -533,13 +543,17 @@ function App() {
             .from('players')
             .update({ invested_amount: investor.invested_amount + action.amount })
             .eq('id', investor.id);
-          // Track target for pair-based payout logic
+          // Persist invest with claimedCard so bluff UI/logic can reference it
           newActions = [...existingActions, { 
             type: 'invest', 
             playerId: action.playerId, 
             targetId: action.targetId, 
-            amount: action.amount 
+            amount: action.amount,
+            claimedCard: action.claimedCard || 'J'
           }];
+        } else {
+          // Persist invalid attempt
+          newActions = [...existingActions, action];
         }
         break;
 
@@ -619,6 +633,12 @@ function App() {
       case 'ignore_blocks': {
         // Player chooses to ignore all pending blocks and end their turn
         // This allows the turn to advance normally
+        newActions = [...existingActions, action];
+        break;
+      }
+
+      case 'ignore_invest': {
+        // Record the ignore so turn logic can advance investor’s turn
         newActions = [...existingActions, action];
         break;
       }
@@ -850,6 +870,47 @@ function App() {
                 title: 'STEAL CANCELED!',
                 message: `${caller.player_name} called your bluff. You can't steal their cards.`,
                 targetPlayer: bluffer.player_name
+              });
+            }
+          }
+
+          // Correct bluff on Bookie invest → cancel investment and refund to money
+          if (action.context === 'invest' && action.claimedCard === 'J') {
+            const investAction = [...existingActions].reverse().find(
+              (a) => a.type === 'invest' && a.playerId === bluffer.id
+            );
+            const refund = investAction?.amount || 0;
+
+            if (refund > 0) {
+              await supabase
+                .from('players')
+                .update({
+                  money: blufferMoneyAfterPenalty + refund,
+                  invested_amount: Math.max(0, (bluffer.invested_amount ?? 0) - refund)
+                })
+                .eq('id', bluffer.id);
+            }
+
+            action.investCancelled = true;
+            action.refundAmount = refund;
+
+            // Show dialogs for both sides if they're the current player
+            if (caller.id === currentPlayerId) {
+              showDialog({
+                type: 'invest',
+                title: 'INVESTMENT CANCELED!',
+                message: `You called ${bluffer.player_name}'s bluff. Their investment is canceled and funds returned.`,
+                targetPlayer: caller.player_name,
+                amount: refund
+              });
+            }
+            if (bluffer.id === currentPlayerId) {
+              showDialog({
+                type: 'invest',
+                title: 'BLUFF CALLED!',
+                message: `${caller.player_name} called your bluff! You didn't have Bookie. Investment canceled and $100 penalty applied.`,
+                targetPlayer: bluffer.player_name,
+                amount: (lostMoney ? 100 : 0) + refund
               });
             }
           }
@@ -1118,22 +1179,49 @@ function App() {
 
     // Check if we need to advance turn after tax resolution
     const shouldAdvanceTurn = () => {
-    // Explicitly end turn on chicken_out, regardless of pending prompts
-    if (action.type === 'chicken_out') {
-      return true;
-    }
-    const lastTax = [...newActions].reverse().find(a => a.type === 'tax');
-    // Attacker explicitly ends turn
-    if (action.type === 'ignore_blocks') {
-      return true;
-    }
+      // Explicitly end turn on chicken_out, regardless of pending prompts
+      if (action.type === 'chicken_out') {
+        return true;
+      }
 
-    // NEW: Correct bluff on Rebel steal cancels the steal and ends the thief's turn
-    if (action.type === 'call_bluff' && action.context === 'steal' && action.wasCorrect === true) {
-      return true;
-    }
+      const lastTax = [...newActions].reverse().find(a => a.type === 'tax');
 
-    if (lastTax) {
+      // Attacker explicitly ends turn
+      if (action.type === 'ignore_blocks') {
+        return true;
+      }
+
+      // NEW: Hold turn on invest until bluff resolved or ignored
+      const lastInvestIdx = [...newActions].reduceRight(
+        (pos, a, idx) => (pos !== -1 ? pos : a.type === 'invest' ? idx : -1),
+        -1
+      );
+      if (lastInvestIdx !== -1) {
+        const afterInvest = newActions.slice(lastInvestIdx + 1);
+        const investResolved =
+          afterInvest.some(
+            (a) =>
+              (a.type === 'call_bluff' &&
+                a.context === 'invest' &&
+                typeof a.wasCorrect !== 'undefined') ||
+              a.type === 'ignore_invest'
+          );
+        if (!investResolved) {
+          return false;
+        }
+      }
+
+      // NEW: Correct bluff on Rebel steal cancels the steal and ends the thief's turn
+      if (action.type === 'call_bluff' && action.context === 'steal' && action.wasCorrect === true) {
+        return true;
+      }
+
+      // NEW: Any bluff resolution on Bookie invest ends investor’s turn
+      if (action.type === 'call_bluff' && action.context === 'invest') {
+        return true;
+      }
+
+      if (lastTax) {
         const taxerId = lastTax.playerId;
         // Only include players with a positive charge
         const taxedPlayers = Object.entries(lastTax.charges || {})

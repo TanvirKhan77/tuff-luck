@@ -132,7 +132,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
     (lastAction?.type === 'tax' && lastAction.playerId !== currentPlayer.id) ||
     (lastAction?.type === 'block_tax' && lastAction.taxerId === currentPlayer.id) ||
     (lastAction?.type === 'steal' && lastAction.targetId === currentPlayer.id) ||
-    (lastAction?.type === 'insurance' && lastAction.playerId !== currentPlayer.id)
+    (lastAction?.type === 'insurance' && lastAction.playerId !== currentPlayer.id) ||
+    (lastAction?.type === 'invest' && lastAction.playerId !== currentPlayer.id)
       ? lastAction
       : null;
 
@@ -432,6 +433,15 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
       type: 'accept_steal',
       playerId: currentPlayer.id,
       thiefId: target.playerId
+    });
+  };
+
+  const handleIgnoreInvest = () => {
+    const target = callBluffContextAction;
+    if (!target) return;
+    onAction({
+      type: 'ignore_invest',
+      playerId: currentPlayer.id
     });
   };
 
@@ -791,21 +801,21 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
               <AlertTriangle className="w-6 h-6 text-red-500" />
               <div>
                 {callBluffContextAction && (
-                  <>
-                    <p className="text-red-500 font-bold">
-                      {callBluffContextAction.type === 'steal' 
-                        ? `${players.find(p => p.id === callBluffContextAction.playerId)?.player_name} (Rebel) stole your cards!`
-                        : `${players.find(p => p.id === callBluffContextAction.playerId)?.player_name} claims to have ${CARDS[callBluffContextAction.claimedCard as CardType].name}`
-                      }
-                    </p>
-                    <p className="text-slate-400 text-sm">
-                      {callBluffContextAction.type === 'steal' 
-                        ? "Do you want to call their bluff?"
-                        : "Choose your response:"
-                      }
-                    </p>
-                  </>
-                )}
+          <>
+            <p className="text-red-500 font-bold">
+              {callBluffContextAction.type === 'steal' 
+                ? `${players.find(p => p.id === callBluffContextAction.playerId)?.player_name} (Rebel) stole your cards!`
+                : `${players.find(p => p.id === callBluffContextAction.playerId)?.player_name} claims to have ${CARDS[callBluffContextAction.claimedCard as CardType]?.name ?? callBluffContextAction.claimedCard ?? 'a card'}`
+              }
+            </p>
+            <p className="text-slate-400 text-sm">
+              {callBluffContextAction.type === 'steal' || callBluffContextAction.type === 'invest' || callBluffContextAction.type === 'insurance'
+                ? "Do you want to call their bluff?"
+                : "Choose your response:"
+              }
+            </p>
+          </>
+        )}
                 {pendingBlocks.length > 0 && (
                   <>
                     <p className="text-red-500 font-bold">
@@ -904,10 +914,10 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                   onClick={() => handleAcceptSteal()}
                   className="py-3 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold rounded-lg transition-all"
                 >
-                  ACCEPT THEFT
+                  IGNORE
                 </button>
               </div>
-            ) : callBluffContextAction && callBluffContextAction.type !== 'steal' && pendingBlocks.length === 0 && !pendingTaxBlocks.length && !pendingStealBlocks.length ? (
+            ) : callBluffContextAction && callBluffContextAction.type === 'tax' && pendingBlocks.length === 0 && !pendingTaxBlocks.length && !pendingStealBlocks.length ? (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <button
                   onClick={() => handleBlockTax()}
@@ -921,6 +931,30 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                 >
                   PAY TAX
                 </button>
+                <button
+                  onClick={() => setShowBluffModal(true)}
+                  className="py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
+                >
+                  CALL BLUFF
+                </button>
+              </div>
+            ) : callBluffContextAction && callBluffContextAction.type === 'invest' ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <button
+                  onClick={() => setShowBluffModal(true)}
+                  className="py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
+                >
+                  CALL BLUFF
+                </button>
+                <button
+                  onClick={handleIgnoreInvest}
+                  className="py-3 bg-gradient-to-r from-slate-600 to-slate-700 hover:from-slate-500 hover:to-slate-600 text-white font-bold rounded-lg transition-all"
+                >
+                  IGNORE
+                </button>
+              </div>
+            ) : callBluffContextAction && callBluffContextAction.type === 'insurance' ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <button
                   onClick={() => setShowBluffModal(true)}
                   className="py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"

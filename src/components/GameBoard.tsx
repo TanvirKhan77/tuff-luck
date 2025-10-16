@@ -4,15 +4,28 @@ import { getCardIcon } from '../lib/gameLogic';
 import GameCard from './GameCard';
 import { Shield, AlertTriangle, TrendingUp } from 'lucide-react';
 import { Copy, Check } from 'lucide-react';
+import { supabase } from '../lib/supabase';
 
 interface GameBoardProps {
   room: GameRoom;
   players: Player[];
   currentPlayer: Player;
   onAction: (action: any) => void;
+  cardLossSelection?: {
+    reason: string;
+    callerName: string;
+    targetName: string;
+  } | null;
+  onCardLossSelectionChange?: (selection: any) => void;
+  cardSelection?: {
+    action: string;
+    targetPlayer: string;
+    amount: number;
+  } | null;
+  onCardSelectionChange?: (selection: any) => void;
 }
 
-export default function GameBoard({ room, players, currentPlayer, onAction }: GameBoardProps) {
+export default function GameBoard({ room, players, currentPlayer, onAction, cardLossSelection, onCardLossSelectionChange, cardSelection, onCardSelectionChange }: GameBoardProps) {
   const [claimedCard, setClaimedCard] = useState<CardType | null>(null);
   const [targetPlayer, setTargetPlayer] = useState<string | null>(null);
   const [showActionModal, setShowActionModal] = useState(false);
@@ -29,6 +42,11 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
   const [lastProcessedActionId, setLastProcessedActionId] = useState<string | null>(null);
   const [selectedDuelCard, setSelectedDuelCard] = useState<CardType | null>(null);
   const [duelCardConfirmed, setDuelCardConfirmed] = useState<boolean>(false);
+  const [showCardLossSelection, setShowCardLossSelection] = useState(false);
+  const [cardLossContext, setCardLossContext] = useState<{
+    reason: string;
+    callerName: string;
+  } | null>(null);
 
   // Room code copy state and handler MUST be inside the component
   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
@@ -37,6 +55,40 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
     setRoomCodeCopied(true);
     setTimeout(() => setRoomCodeCopied(false), 1500);
   };
+
+  // Handle card loss selection from App.tsx
+  useEffect(() => {
+    if (cardLossSelection && onCardLossSelectionChange) {
+      setCardLossContext({
+        reason: cardLossSelection.reason,
+        callerName: cardLossSelection.callerName
+      });
+      setShowCardLossSelection(true);
+      // Clear the selection in App.tsx
+      onCardLossSelectionChange(null);
+    }
+  }, [cardLossSelection, onCardLossSelectionChange]);
+
+  // Handle card selection for steal after bluff call
+  useEffect(() => {
+    if (cardSelection && onCardSelectionChange) {
+      if (cardSelection.action === 'steal_after_bluff') {
+        // Find the target player's cards
+        const targetPlayer = players.find(p => p.player_name === cardSelection.targetPlayer);
+        if (targetPlayer) {
+          // Combine thief's cards with target's cards for selection
+          const combinedCards = [...currentPlayer.cards, ...targetPlayer.cards];
+          setAvailableCards(combinedCards);
+          setSelectedCards([]);
+          setStealTargetPlayer(cardSelection.targetPlayer);
+          setStealClaimedCard('7');
+          setShowCardSelection(true);
+        }
+        // Clear the selection in App.tsx
+        onCardSelectionChange(null);
+      }
+    }
+  }, [cardSelection, onCardSelectionChange, players, currentPlayer.cards]);
   const isMyTurn = room.current_phase?.currentPlayerIndex === currentPlayer.player_index;
   const currentPhase = room.status;
   const activePlayers = players.filter(p => p.is_active);
@@ -63,10 +115,12 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
   // - non-taxer can call bluff on a tax claim
   // - taxer can call bluff on a block claim
   // - target can call bluff on a steal claim
+  // - anyone can call bluff on an insurance claim
   const callBluffContextAction =
     (lastAction?.type === 'tax' && lastAction.playerId !== currentPlayer.id) ||
     (lastAction?.type === 'block_tax' && lastAction.taxerId === currentPlayer.id) ||
-    (lastAction?.type === 'steal' && lastAction.targetId === currentPlayer.id)
+    (lastAction?.type === 'steal' && lastAction.targetId === currentPlayer.id) ||
+    (lastAction?.type === 'insurance' && lastAction.playerId !== currentPlayer.id)
       ? lastAction
       : null;
 
@@ -114,7 +168,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
   });
 
   const pendingBlocks = [...pendingTaxBlocks, ...pendingStealBlocks];
-
   const canCallBluff = !!callBluffContextAction || pendingBlocks.length > 0;
 
   // Check if we need to show card selection after steal resolution
@@ -928,13 +981,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
           </h2>
           
           {/* Debug info */}
-          <div className="text-xs text-slate-500 mb-2">
-            Debug: isMyTurn={isMyTurn?.toString() || 'null'}, currentPhase={currentPhase || 'null'}, 
-            currentPlayerIndex={room.current_phase?.currentPlayerIndex || 'null'}, 
-            myPlayerIndex={currentPlayer?.player_index || 'null'}, 
-            showTaxResponse={showTaxResponse?.toString() || 'null'}, 
-            canCallBluff={canCallBluff?.toString() || 'null'}
-          </div>
 
           <div className="flex flex-wrap gap-4 justify-center">
             {currentPlayer.cards && currentPlayer.cards.length > 0 ? (
@@ -1047,6 +1093,50 @@ export default function GameBoard({ room, players, currentPlayer, onAction }: Ga
               >
                 CANCEL
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Card Loss Selection Modal */}
+      {showCardLossSelection && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
+          <div className="bg-slate-800 rounded-2xl p-6 max-w-2xl w-full border-2 border-red-500 shadow-2xl">
+            <h3 className="text-2xl font-bold text-white mb-4 flex items-center gap-2">
+              <AlertTriangle className="w-6 h-6 text-red-500" />
+              CHOOSE CARD TO LOSE
+            </h3>
+            <p className="text-slate-300 mb-4">
+              {cardLossContext?.callerName} called your bluff! You must lose a card as penalty.
+            </p>
+            
+            <div className="grid grid-cols-3 gap-3 mb-6 max-h-60 overflow-y-auto">
+              {currentPlayer.cards.map((card, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => {
+                    // Remove the selected card from player's hand
+                    const updatedCards = currentPlayer.cards.filter((_, i) => i !== idx);
+                    supabase
+                      .from('players')
+                      .update({ cards: updatedCards })
+                      .eq('id', currentPlayer.id);
+                    
+                    setShowCardLossSelection(false);
+                    setCardLossContext(null);
+                  }}
+                  className="p-3 rounded-lg border-2 border-red-500 bg-red-500/20 hover:border-red-400 transition-all"
+                >
+                  <div className="text-center">
+                    <div className="text-2xl mb-1">{getCardIcon(card)}</div>
+                    <div className="text-white font-bold text-sm">{CARDS[card].name}</div>
+                  </div>
+                </button>
+              ))}
+            </div>
+            
+            <div className="text-red-400 font-bold text-center">
+              Click a card to lose it as penalty
             </div>
           </div>
         </div>

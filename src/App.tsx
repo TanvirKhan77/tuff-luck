@@ -47,6 +47,18 @@ function App() {
     loserLostInvestment: number;
   } | null>(null);
 
+  const [cardLossSelection, setCardLossSelection] = useState<{
+    reason: string;
+    callerName: string;
+    targetName: string;
+  } | null>(null);
+
+  const [cardSelection, setCardSelection] = useState<{
+    action: string;
+    targetPlayer: string;
+    amount: number;
+  } | null>(null);
+
   useEffect(() => {
     // Initialize auth session
     supabase.auth.getUser().then(({ data }) => {
@@ -579,13 +591,15 @@ function App() {
                 .eq('id', caller.id);
               lostMoney = true;
             } else {
-              // Lose a card if can't pay $100
-              const newCards = [...caller.cards];
-              newCards.pop();
-              await supabase
-                .from('players')
-                .update({ cards: newCards })
-                .eq('id', caller.id);
+              // Lose a card if can't pay $100 - show card selection modal
+              if (caller.id === currentPlayerId) {
+                // Show card loss selection modal for the caller
+                setCardLossSelection({
+                  reason: 'bluff_call_failed',
+                  callerName: caller.player_name,
+                  targetName: bluffer.player_name
+                });
+              }
               lostCard = true;
             }
 
@@ -657,6 +671,7 @@ function App() {
 
               if (taxer && taxAmount > 0) {
                 // Deduct the original tax amount from the bluffer (who was trying to avoid paying)
+                // Note: $100 bluff penalty is already applied above in the general bluff call logic
                 await supabase
                   .from('players')
                   .update({ money: bluffer.money - taxAmount })
@@ -692,22 +707,15 @@ function App() {
               );
 
               if (stealAction) {
-                // Process the steal - give thief 2 cards from target
-                const stolenCards = [...bluffer.cards];
-                const chosenCards = stolenCards.slice(0, 2); // Take first 2 cards
-                
-                // Update thief with chosen cards
-                await supabase
-                  .from('players')
-                  .update({ cards: chosenCards })
-                  .eq('id', caller.id);
-                
-                // Give target player fresh cards (same number as before)
-                const freshCards = generateFreshCards(stolenCards.length);
-                await supabase
-                  .from('players')
-                  .update({ cards: freshCards })
-                  .eq('id', bluffer.id);
+                // Trigger card selection for the thief instead of auto-processing
+                if (caller.id === currentPlayerId) {
+                  // Show card selection modal for the thief
+                  setCardSelection({
+                    action: 'steal_after_bluff',
+                    targetPlayer: bluffer.player_name,
+                    amount: 2
+                  });
+                }
                 
                 // Show dialog to target player if they're the current player
                 if (bluffer.id === currentPlayerId) {
@@ -716,7 +724,40 @@ function App() {
                     title: 'BLUFF CALLED - CARDS STOLEN!',
                     message: `${caller.player_name} called your bluff! You didn't have a Rebel card and your cards were stolen!`,
                     targetPlayer: bluffer.player_name,
-                    amount: freshCards.length
+                    amount: bluffer.cards.length
+                  });
+                }
+              }
+            }
+
+            // If calling bluff against an insurance claim and the claim was fake
+            if (action.context === 'insurance') {
+              // Find the original insurance action
+              const insuranceAction = [...existingActions].reverse().find(a => 
+                a.type === 'insurance' && 
+                a.playerId === bluffer.id &&
+                a.claimedCard === '4'
+              );
+
+              if (insuranceAction) {
+                // Remove the insurance amount from the bluffer
+                const insuranceAmount = insuranceAction.amount || 0;
+                await supabase
+                  .from('players')
+                  .update({ 
+                    money: bluffer.money - insuranceAmount,
+                    insurance_amount: 0 
+                  })
+                  .eq('id', bluffer.id);
+                
+                // Show dialog to the bluffer if they're the current player
+                if (bluffer.id === currentPlayerId) {
+                  showDialog({
+                    type: 'insurance',
+                    title: 'BLUFF CALLED!',
+                    message: `${caller.player_name} called your bluff! You didn't have a Shield card and lost your insurance of $${insuranceAmount}!`,
+                    targetPlayer: bluffer.player_name,
+                    amount: insuranceAmount
                   });
                 }
               }
@@ -840,8 +881,16 @@ function App() {
         return true;
       }
       
+      // For call_bluff actions that resolve tax/steal conflicts, advance turn
+      if (action.type === 'call_bluff') {
+        if (action.context === 'block_tax' || action.context === 'block_steal') {
+          return true; // Advance turn after resolving tax/steal conflict
+        }
+        return false; // Don't advance turn for other bluff calls
+      }
+      
       // For non-tax actions, advance turn normally
-      return !['call_bluff', 'duel_card', 'block_tax', 'pay_tax', 'accept_steal', 'steal', 'tax', 'block_steal', 'ignore_blocks', 'ignore_block'].includes(action.type);
+      return !['duel_card', 'block_tax', 'pay_tax', 'accept_steal', 'steal', 'tax', 'block_steal', 'ignore_blocks', 'ignore_block'].includes(action.type);
     };
 
     // Progress turn only for primary actions; reactions should not advance turn.
@@ -1072,6 +1121,10 @@ function App() {
           players={players}
           currentPlayer={currentPlayer}
           onAction={handleGameAction}
+          cardLossSelection={cardLossSelection}
+          onCardLossSelectionChange={setCardLossSelection}
+          cardSelection={cardSelection}
+          onCardSelectionChange={setCardSelection}
         />
         
         {/* Dialog Overlay */}

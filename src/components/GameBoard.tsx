@@ -37,6 +37,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   const [showCardSelection, setShowCardSelection] = useState(false);
   const [availableCards, setAvailableCards] = useState<CardType[]>([]);
   const [selectedCards, setSelectedCards] = useState<CardType[]>([]);
+  // Index-based selection to support duplicates
+  const [selectedCardIndices, setSelectedCardIndices] = useState<number[]>([]);
   const [stealTargetPlayer, setStealTargetPlayer] = useState<string | null>(null);
   const [stealClaimedCard, setStealClaimedCard] = useState<CardType | null>(null);
   const [lastProcessedActionId, setLastProcessedActionId] = useState<string | null>(null);
@@ -48,6 +50,7 @@ const [cardLossContext, setCardLossContext] = useState<{
   callerName: string;
 } | null>(null);
 const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
+const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
 
   // Room code copy state and handler MUST be inside the component
   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
@@ -81,18 +84,16 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
   useEffect(() => {
     if (cardSelection && onCardSelectionChange) {
       if (cardSelection.action === 'steal_after_bluff') {
-        // Find the target player's cards
         const targetPlayer = players.find(p => p.player_name === cardSelection.targetPlayer);
         if (targetPlayer) {
-          // Combine thief's cards with target's cards for selection
-          const combinedCards = [...currentPlayer.cards, ...targetPlayer.cards];
-          setAvailableCards(combinedCards);
-          setSelectedCards([]);
-          setStealTargetPlayer(cardSelection.targetPlayer);
-          setStealClaimedCard('7');
-          setShowCardSelection(true);
+          setStealTargetPlayer(targetPlayer.id);
+            setStealClaimedCard('7');
+            // Combine thief's and target's hands; thief will pick exactly 2 to keep
+            const allCards = [...currentPlayer.cards, ...targetPlayer.cards];
+            setAvailableCards(allCards);
+            setSelectedCardIndices([]);
+            setShowCardSelection(true);
         }
-        // Clear the selection in App.tsx
         onCardSelectionChange(null);
       }
     }
@@ -165,15 +166,26 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
       }
 
       if (a.type === 'steal') {
-        return (
-          a.targetId === currentPlayer.id &&
-          !phaseActions.some(
-            (r) =>
-              r.type === 'call_bluff' &&
+        // Only the targeted player should see the banner, and only until this steal is resolved
+        if (a.targetId !== currentPlayer.id) return false;
+
+        const idx = phaseActions.findIndex((x) => x === a);
+        const afterSteal = idx !== -1 ? phaseActions.slice(idx + 1) : [];
+
+        const resolved = afterSteal.some(
+          (r) =>
+            // Bluff on steal has a recorded outcome
+            (r.type === 'call_bluff' &&
               r.context === 'steal' &&
-              r.targetPlayerId === a.playerId
-          )
+              r.targetPlayerId === a.playerId &&
+              typeof r.wasCorrect !== 'undefined') ||
+            // Target accepted this steal
+            (r.type === 'accept_steal' && r.playerId === a.targetId) ||
+            // Thief confirmed selection for this target
+            (r.type === 'steal_confirm' && r.targetId === a.targetId)
         );
+
+        return !resolved;
       }
 
       if (a.type === 'invest') {
@@ -368,75 +380,57 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
     return () => clearTimeout(timer);
   }, [callBluffContextAction, phaseActions]);
 
-  // Check if we need to show card selection after steal resolution
+  // Show card selection when a bluff is called on a steal
   useEffect(() => {
-    console.log('useEffect triggered:', { 
-      lastAction, 
-      phaseActions: room.current_phase.actions?.length,
-      currentPlayerId: currentPlayer.id 
-    });
-    
-    // Check if this is a steal action by current player OR an accept_steal action for current player
-    const isStealAction = lastAction?.type === 'steal' && lastAction.playerId === currentPlayer.id && lastAction.claimedCard === '7';
-    const isAcceptAction = lastAction?.type === 'accept_steal' && lastAction.thiefId === currentPlayer.id;
-    
-    console.log('Action check:', { isStealAction, isAcceptAction, lastActionType: lastAction?.type });
-    
-    if (isStealAction || isAcceptAction) {
-      console.log('Steal-related action detected:', { isStealAction, isAcceptAction });
-      
-      // Find the original steal action
-      const stealAction = isStealAction ? lastAction : 
-        room.current_phase.actions?.find(action => 
-          action.type === 'steal' && 
-          action.playerId === currentPlayer.id && 
-          action.claimedCard === '7'
-        );
-      
-      console.log('Found steal action:', stealAction);
-      
+    const phaseActions = room.current_phase?.actions || [];
+    const lastActionLocal = phaseActions[phaseActions.length - 1];
+
+    if (lastActionLocal && lastActionLocal.type === 'call_bluff' && lastActionLocal.context === 'steal') {
+      const stealAction = phaseActions.find(action => 
+        action.type === 'steal' &&
+        action.playerId === lastActionLocal.targetPlayerId
+      );
+
       if (stealAction) {
-        // Check if target accepted the steal (no bluff call)
-        const recentAccept = room.current_phase.actions?.find(action => 
-          action.type === 'accept_steal' && 
-          action.thiefId === currentPlayer.id
-        );
-        
-        console.log('Recent accept found:', recentAccept);
-        
-        // Check if there was a recent wrong bluff call on this steal
-        const recentBluffCall = room.current_phase.actions?.find(action => 
-          action.type === 'call_bluff' && 
-          action.targetPlayerId === currentPlayer.id &&
-          action.claimedCard === '7' &&
-          action.context === 'steal' &&
-          action.wasCorrect === false
-        );
-        
-        console.log('Recent bluff call found:', recentBluffCall);
-        
-        if (recentAccept || recentBluffCall) {
-          console.log('Should show card selection - target accepted or bluff call was wrong');
-          // Target accepted OR bluff call was wrong - show card selection
-          const target = players.find(p => p.id === stealAction.targetId);
-          console.log('Target found:', target);
-          if (target) {
-            setStealTargetPlayer(stealAction.targetId);
-            setStealClaimedCard('7');
-            
-            // Combine thief's cards with target's cards
-            const allCards = [...currentPlayer.cards, ...target.cards];
-            console.log('Setting up card selection:', { allCards, currentPlayerCards: currentPlayer.cards, targetCards: target.cards });
-            setAvailableCards(allCards);
-            setSelectedCards([]);
-            setShowCardSelection(true);
-          }
-        } else {
-          console.log('No accept or bluff call found, not showing card selection');
+        const target = players.find(p => p.id === stealAction.targetId);
+        if (target) {
+          setStealTargetPlayer(stealAction.targetId);
+          setStealClaimedCard('7');
+          const allCards = [...currentPlayer.cards, ...target.cards];
+          setAvailableCards(allCards);
+          setSelectedCardIndices([]);
+          setShowCardSelection(true);
         }
       }
     }
-  }, [lastAction, currentPlayer, players, room.current_phase.actions]);
+  }, [room.current_phase?.actions, currentPlayer.cards, players]);
+
+  // Show card selection when target accepts the steal
+  useEffect(() => {
+    const phaseActions = room.current_phase?.actions || [];
+    const lastActionLocal = phaseActions[phaseActions.length - 1];
+
+    if (lastActionLocal && lastActionLocal.type === 'accept_steal' && lastActionLocal.thiefId === currentPlayer.id) {
+      // Find the corresponding steal action by this thief
+      const stealAction = [...phaseActions].reverse().find(
+        (a) => a.type === 'steal' && a.playerId === lastActionLocal.thiefId
+      );
+
+      if (stealAction) {
+        const target = players.find(p => p.id === stealAction.targetId);
+        if (target) {
+          setStealTargetPlayer(stealAction.targetId);
+          setStealClaimedCard('7');
+
+          // Combine thief + target hands; thief chooses 2 to keep
+          const allCards = [...currentPlayer.cards, ...target.cards];
+          setAvailableCards(allCards);
+          setSelectedCardIndices([]);
+          setShowCardSelection(true);
+        }
+      }
+    }
+  }, [room.current_phase?.actions, currentPlayer.id, currentPlayer.cards, players]);
 
   const handleClaimCard = (card: CardType) => {
     if (!isMyTurn || currentPhase === 'duel') return;
@@ -450,40 +444,38 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
     setShowActionModal(true);
   };
 
-  const handleCardSelection = (card: CardType) => {
-    if (selectedCards.includes(card)) {
-      setSelectedCards(selectedCards.filter(c => c !== card));
-    } else if (selectedCards.length < 2) {
-      setSelectedCards([...selectedCards, card]);
+  const handleCardSelection = (idx: number) => {
+    if (selectedCardIndices.includes(idx)) {
+      setSelectedCardIndices(selectedCardIndices.filter(i => i !== idx));
+    } else {
+      const limit = 2;
+      if (selectedCardIndices.length < limit) {
+        setSelectedCardIndices([...selectedCardIndices, idx]);
+      }
     }
   };
 
   const confirmCardSelection = () => {
-    if (selectedCards.length === 2 && stealTargetPlayer && stealClaimedCard) {
-      console.log('Confirming card selection:', { selectedCards, stealTargetPlayer, stealClaimedCard });
-      
+    if (selectedCardIndices.length === 2 && stealTargetPlayer && stealClaimedCard) {
+      const chosenCards = selectedCardIndices.map(i => availableCards[i]);
       const action = {
         type: 'steal_confirm',
         playerId: currentPlayer.id,
         claimedCard: stealClaimedCard,
         targetId: stealTargetPlayer,
-        selectedCards: selectedCards
+        selectedCards: chosenCards
       };
-      
-      // Send the steal confirmation action to the server
       onAction(action);
-      
-      // Close the modals and reset state
       setShowCardSelection(false);
       setShowActionModal(false);
       setClaimedCard(null);
       setTargetPlayer(null);
-      setSelectedCards([]);
+      setSelectedCardIndices([]);
       setAvailableCards([]);
       setStealTargetPlayer(null);
       setStealClaimedCard(null);
     } else {
-      console.log('Cannot confirm selection:', { selectedCards: selectedCards.length, stealTargetPlayer, stealClaimedCard });
+      console.log('Cannot confirm selection:', { selectedCount: selectedCardIndices.length, stealTargetPlayer, stealClaimedCard });
     }
   };
 
@@ -622,6 +614,9 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
   const handleAcceptSteal = () => {
     const target = callBluffContextAction;
     if (!target) return;
+
+    // Minimize Rebel window after choosing Accept Theft
+    setStealBluffMinimized(true);
 
     onAction({
       type: 'accept_steal',
@@ -1158,20 +1153,29 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
                 </button>
               </div>
             ) : callBluffContextAction && callBluffContextAction.type === 'steal' ? (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <button
-                  onClick={() => setShowBluffModal(true)}
-                  className="py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
-                >
-                  CALL BLUFF
-                </button>
-                <button
-                  onClick={() => handleAcceptSteal()}
-                  className="py-3 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold rounded-lg transition-all"
-                >
-                  IGNORE
-                </button>
-              </div>
+              stealBluffMinimized ? (
+                <div className="text-slate-400 text-xs text-center">
+                  Bluff window ended
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <button
+                    onClick={() => {
+                      setStealBluffMinimized(true);
+                      setShowBluffModal(true);
+                    }}
+                    className="py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
+                  >
+                    CALL BLUFF
+                  </button>
+                  <button
+                    onClick={() => handleAcceptSteal()}
+                    className="py-3 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold rounded-lg transition-all"
+                  >
+                    ACCEPT THEFT
+                  </button>
+                </div>
+              )
             ) : callBluffContextAction && callBluffContextAction.type === 'tax' ? (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <button
@@ -1417,19 +1421,19 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
           <div className="bg-slate-800 rounded-2xl p-6 max-w-2xl w-full border-2 border-orange-500 shadow-2xl">
             <h3 className="text-2xl font-bold text-white mb-4 flex items-center gap-2">
               <AlertTriangle className="w-6 h-6 text-orange-500" />
-              CHOOSE 2 CARDS TO KEEP
+              CHOOSE CARDS TO KEEP
             </h3>
             <p className="text-slate-300 mb-4">
-              You stole cards! Choose exactly 2 cards to keep from the combined deck:
+              Choose exactly 2 cards to keep from combined hands.
             </p>
             
             <div className="grid grid-cols-3 gap-3 mb-6 max-h-60 overflow-y-auto">
               {availableCards.map((card, idx) => (
                 <button
                   key={idx}
-                  onClick={() => handleCardSelection(card)}
+                  onClick={() => handleCardSelection(idx)}
                   className={`p-3 rounded-lg border-2 transition-all ${
-                    selectedCards.includes(card)
+                    selectedCardIndices.includes(idx)
                       ? 'border-orange-500 bg-orange-500/20'
                       : 'border-slate-600 bg-slate-700 hover:border-orange-400'
                   }`}
@@ -1444,29 +1448,23 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
             
             <div className="flex justify-between items-center mb-4">
               <div className="text-orange-400 font-bold">
-                Selected: {selectedCards.length}/2
+                Selected: {selectedCardIndices.length}/2
               </div>
               <div className="text-slate-400 text-sm">
-                Target will receive fresh cards
+                You keep 2; the rest are discarded.
               </div>
             </div>
             
             <div className="space-y-3">
               <button
                 onClick={() => {
-                  console.log('Button clicked:', { selectedCards: selectedCards.length, stealTargetPlayer, stealClaimedCard });
+                  console.log('Confirm clicked:', { selectedCount: selectedCardIndices.length, stealTargetPlayer, stealClaimedCard });
                   confirmCardSelection();
                 }}
-                disabled={selectedCards.length !== 2}
+                disabled={selectedCardIndices.length !== 2}
                 className="w-full py-3 bg-gradient-to-r from-orange-600 to-orange-700 hover:from-orange-500 hover:to-orange-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-lg transition-all"
               >
-                CONFIRM SELECTION ({selectedCards.length}/2)
-              </button>
-              <button
-                onClick={() => setShowCardSelection(false)}
-                className="w-full py-2 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-lg transition-all"
-              >
-                CANCEL
+                CONFIRM SELECTION ({selectedCardIndices.length}/2)
               </button>
             </div>
           </div>

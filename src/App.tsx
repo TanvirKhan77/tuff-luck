@@ -651,48 +651,55 @@ function App() {
         newActions = [...existingActions, action];
         break;
 
-      case 'steal_confirm':
+      case 'steal_confirm': {
         // Process the actual card theft with selected cards
         const stealTarget = players.find(p => p.id === action.targetId);
         const thief = players.find(p => p.id === action.playerId);
-        if (stealTarget && thief && stealTarget.cards && action.selectedCards) {
-          const stolenCards = [...stealTarget.cards];
-          
-          // Rebel keeps 2 chosen cards (from action.selectedCards)
-          const chosenCards = action.selectedCards;
-          
-          // Update thief with chosen cards
+        if (stealTarget && thief && action.selectedCards && action.selectedCards.length === 2) {
+          // Thief keeps the chosen 2 cards from the combined hands
           await supabase
             .from('players')
-            .update({ cards: chosenCards })
+            .update({ cards: action.selectedCards })
             .eq('id', thief.id);
-          
-          // Give target player fresh cards (same number as before)
-          const freshCards = generateFreshCards(stolenCards.length);
+
+          // Replacement equals the target's current hand at exchange time (0–2)
+          const replacementsCount = Math.min(2, (stealTarget.cards?.length || 0));
+          const freshCards = generateFreshCards(replacementsCount);
+
+          // Target gives away their current cards; receives fresh replacements
           await supabase
             .from('players')
             .update({ cards: freshCards })
             .eq('id', stealTarget.id);
-          
-          // Show dialog to target player if they're the current player
+
+          // If target ends with 0 cards, mark inactive (skip transactions)
+          if (replacementsCount === 0) {
+            await supabase
+              .from('players')
+              .update({ is_active: false })
+              .eq('id', stealTarget.id);
+          }
+
+          // Notify the target if they’re the current player
           if (stealTarget.id === currentPlayerId) {
             showDialog({
               type: 'steal',
-              title: 'CARDS STOLEN!',
-              message: `${thief.player_name} (Rebel) stole your cards and you received fresh ones!`,
+              title: 'THEFT RESOLVED',
+              message: `${thief.player_name} (Rebel) chose 2 cards to keep.`,
               targetPlayer: stealTarget.player_name,
               amount: freshCards.length
             });
           }
-          
-          // Add steal confirmation action
-          newActions = [...existingActions, { 
-            ...action, 
+
+          // Record steal confirmation
+          newActions = [...existingActions, {
+            ...action,
             targetPlayerName: stealTarget.player_name,
             thiefPlayerName: thief.player_name
           }];
         }
         break;
+      }
 
       case 'invest':
         const investor = players.find(p => p.id === action.playerId);

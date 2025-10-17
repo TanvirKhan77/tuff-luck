@@ -1582,19 +1582,35 @@ function App() {
         }
       }
 
-      // 4) Investment resolution gating
-      const lastInvest = [...newActions].reverse().find(a => a.type === 'invest');
-      if (lastInvest) {
-        const investResponses = newActions.filter(a => 
-          a.type === 'ignore_invest' || a.type === 'call_bluff'
-        );
-        
-        const investResponded = investResponses.some(r => 
-          r.context === 'invest' && r.targetPlayerId === lastInvest.playerId
-        );
-        
-        if (!investResponded) {
-          return false; // Don't advance turn until investment is resolved
+      // 4) Investment resolution gating (only for current turn's player)
+      const lastInvestIdx = [...newActions].reduceRight(
+        (pos: number, a: any, idx: number) =>
+          pos !== -1
+            ? pos
+            : (a.type === 'invest' && a.playerId === currentTurnPlayerId) ? idx : -1,
+        -1
+      );
+
+      if (lastInvestIdx !== -1) {
+        const afterInvest = newActions.slice(lastInvestIdx + 1);
+        const investResolved =
+          afterInvest.some(
+            (a) =>
+              (a.type === 'call_bluff' &&
+                a.context === 'invest' &&
+                typeof a.wasCorrect !== 'undefined') ||
+              a.type === 'ignore_invest'
+          );
+
+        if (!investResolved) {
+          return false; // Hold investor's turn until resolved
+        }
+
+        if (
+          (action.type === 'call_bluff' && action.context === 'invest') ||
+          action.type === 'ignore_invest'
+        ) {
+          return true; // End investor's turn when investment resolves
         }
       }
 

@@ -43,10 +43,11 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   const [selectedDuelCard, setSelectedDuelCard] = useState<CardType | null>(null);
   const [duelCardConfirmed, setDuelCardConfirmed] = useState<boolean>(false);
   const [showCardLossSelection, setShowCardLossSelection] = useState(false);
-  const [cardLossContext, setCardLossContext] = useState<{
-    reason: string;
-    callerName: string;
-  } | null>(null);
+const [cardLossContext, setCardLossContext] = useState<{
+  reason: string;
+  callerName: string;
+} | null>(null);
+const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
 
   // Room code copy state and handler MUST be inside the component
   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
@@ -164,15 +165,22 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
       }
 
       if (a.type === 'invest') {
-        return (
-          a.playerId !== currentPlayer.id &&
-          !phaseActions.some(
-            (r) =>
-              r.type === 'call_bluff' &&
+        // Only non-investors should see the banner
+        if (a.playerId === currentPlayer.id) return false;
+
+        // Only hide if THIS invest has resolved after it
+        const idx = phaseActions.findIndex((x) => x === a);
+        const afterInvest = phaseActions.slice(idx + 1);
+        const resolved = afterInvest.some(
+          (r) =>
+            (r.type === 'call_bluff' &&
               r.context === 'invest' &&
-              r.targetPlayerId === a.playerId
-          )
+              r.targetPlayerId === a.playerId &&
+              typeof r.wasCorrect !== 'undefined') ||
+            r.type === 'ignore_invest'
         );
+
+        return !resolved;
       }
 
       if (a.type === 'insurance') {
@@ -271,6 +279,71 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
 
     return () => clearTimeout(timer);
   }, [callBluffContextAction, phaseActions, currentPlayer.id, onAction]);
+
+  // Auto-minimize Bookie bluff window after 5 seconds if nobody responds.
+  // Runs only on the investor’s client to avoid duplicate ignore actions.
+  useEffect(() => {
+    const phaseActions = room.current_phase?.actions || [];
+
+    // Find the last invest action in this phase
+    let lastInvestIdx = -1;
+    for (let i = phaseActions.length - 1; i >= 0; i--) {
+      if (phaseActions[i].type === 'invest') {
+        lastInvestIdx = i;
+        break;
+      }
+    }
+
+    if (lastInvestIdx === -1) return;
+
+    const lastInvest = phaseActions[lastInvestIdx];
+
+    // Only the investor’s client should run the timer
+    if (lastInvest.playerId !== currentPlayer.id) return;
+
+    // Check if the invest has been resolved after it (call bluff or ignore)
+    const afterInvest = phaseActions.slice(lastInvestIdx + 1);
+    const investResolved = afterInvest.some(
+      (a) =>
+        (a.type === 'call_bluff' && a.context === 'invest' && typeof a.wasCorrect !== 'undefined') ||
+        a.type === 'ignore_invest'
+    );
+
+    if (investResolved) return;
+
+    const timer = setTimeout(() => {
+      onAction({
+        type: 'ignore_invest',
+        playerId: currentPlayer.id
+      });
+    }, 5000);
+
+    return () => clearTimeout(timer);
+  }, [room.current_phase?.actions, currentPlayer.id, onAction]);
+
+  // Auto-minimize Bookie bluff controls for non-investors after 5 seconds
+  // Resets whenever a new invest appears or the invest resolves
+  useEffect(() => {
+    if (!callBluffContextAction || callBluffContextAction.type !== 'invest') {
+      return;
+    }
+
+    // Reset minimized state on new/unresolved invest
+    setInvestBluffMinimized(false);
+
+    const resolved = phaseActions.some(
+      (a) =>
+        (a.type === 'call_bluff' && a.context === 'invest' && typeof a.wasCorrect !== 'undefined') ||
+        a.type === 'ignore_invest'
+    );
+    if (resolved) return;
+
+    const timer = setTimeout(() => {
+      setInvestBluffMinimized(true);
+    }, 5000);
+
+    return () => clearTimeout(timer);
+  }, [callBluffContextAction, phaseActions]);
 
   // Check if we need to show card selection after steal resolution
   useEffect(() => {
@@ -1069,20 +1142,26 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                 </button>
               </div>
             ) : callBluffContextAction && callBluffContextAction.type === 'invest' ? (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <button
-                  onClick={() => setShowBluffModal(true)}
-                  className="py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
-                >
-                  CALL BLUFF
-                </button>
-                <button
-                  onClick={handleIgnoreInvest}
-                  className="py-3 bg-gradient-to-r from-slate-600 to-slate-700 hover:from-slate-500 hover:to-slate-600 text-white font-bold rounded-lg transition-all"
-                >
-                  IGNORE
-                </button>
-              </div>
+              investBluffMinimized ? (
+                <div className="text-slate-400 text-xs text-center">
+                  Bluff window ended
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <button
+                    onClick={() => setShowBluffModal(true)}
+                    className="py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
+                  >
+                    CALL BLUFF
+                  </button>
+                  <button
+                    onClick={handleIgnoreInvest}
+                    className="py-3 bg-gradient-to-r from-slate-600 to-slate-700 hover:from-slate-500 hover:to-slate-600 text-white font-bold rounded-lg transition-all"
+                  >
+                    IGNORE
+                  </button>
+                </div>
+              )
             ) : callBluffContextAction && callBluffContextAction.type === 'insurance' ? (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <button

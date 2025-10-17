@@ -599,6 +599,22 @@ function App() {
         const lawyer = players.find(p => p.id === action.playerId);
 
         if (lawsuitTarget && lawyer && lawyer.money >= 25) {
+          // NEW: Prevent filing if target has no available balance
+          const targetAvailable = Math.max(getAvailableMoney(lawsuitTarget), 0);
+          if (targetAvailable <= 0) {
+            if (lawyer.id === currentPlayerId) {
+              showDialog({
+                type: 'lawsuit',
+                title: 'LAWSUIT UNAVAILABLE',
+                message: "No available balance can't file lawsuit",
+                targetPlayer: lawsuitTarget.player_name
+              });
+            }
+            // Do not charge fee or record lawsuit action
+            newActions = [...existingActions];
+            break;
+          }
+
           // Charge filing fee to lawyer immediately
           await supabase
             .from('players')

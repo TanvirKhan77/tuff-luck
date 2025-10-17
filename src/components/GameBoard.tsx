@@ -209,16 +209,18 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
       }
 
       if (a.type === 'lawsuit') {
-        return (
-          a.targetId === currentPlayer.id &&
-          !phaseActions.some(
-            (r) =>
-              (r.type === 'call_bluff' &&
-                r.context === 'lawsuit' &&
-                r.targetPlayerId === a.playerId) ||
-              r.type === 'ignore_lawsuit'
-          )
+        const idx = phaseActions.findIndex((x) => x === a);
+        const afterLawsuit = phaseActions.slice(idx + 1);
+        const resolved = afterLawsuit.some(
+          (r) =>
+            (r.type === 'call_bluff' &&
+              r.context === 'lawsuit' &&
+              r.targetPlayerId === a.playerId &&
+              typeof r.wasCorrect !== 'undefined') ||
+            (r.type === 'ignore_lawsuit' &&
+              r.playerId === a.targetId)
         );
+        return a.targetId === currentPlayer.id && !resolved;
       }
 
       return false;
@@ -521,6 +523,12 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
 
       case 'lawsuit':
         if (claimedCard === 'A' && targetPlayer && currentPlayer.money >= 25) {
+          // Block client-side attempt if target has no available balance
+          const target = players.find(p => p.id === targetPlayer);
+          const vulnerable = target ? Math.max(getAvailableMoney(target), 0) : 0;
+          if (vulnerable <= 0) {
+            return; // Button is disabled; safeguard return
+          }
           action.targetId = targetPlayer;
           action.cost = 25;
           setPendingAction(action);
@@ -849,19 +857,38 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
                               : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
                           }`}
                         >
-                          {p.player_name} (Vulnerable: ${vulnerable})
+                          {p.player_name} (Vulnerable: ${Math.max(vulnerable, 0)})
                         </button>
                       );
                     })}
                 </div>
-                {targetPlayer && currentPlayer.money >= 25 && (
-                  <button
-                    onClick={() => handleAction('lawsuit')}
-                    className="w-full py-3 bg-gradient-to-r from-slate-700 to-slate-900 hover:from-slate-600 hover:to-slate-800 text-white font-bold rounded-lg transition-all"
-                  >
-                    FILE LAWSUIT ($25)
-                  </button>
-                )}
+                {(() => {
+                  const selectedTarget = players.find(p => p.id === targetPlayer);
+                  const selectedTargetAvailable = selectedTarget ? Math.max(getAvailableMoney(selectedTarget), 0) : 0;
+
+                  return (
+                    <>
+                      {targetPlayer && currentPlayer.money >= 25 && (
+                        <button
+                          onClick={() => handleAction('lawsuit')}
+                          disabled={selectedTargetAvailable <= 0}
+                          className={`w-full py-3 font-bold rounded-lg transition-all ${
+                            selectedTargetAvailable <= 0
+                              ? 'bg-slate-700 text-slate-400 cursor-not-allowed opacity-60'
+                              : 'bg-gradient-to-r from-slate-700 to-slate-900 hover:from-slate-600 hover:to-slate-800 text-white'
+                          }`}
+                        >
+                          FILE LAWSUIT ($25)
+                        </button>
+                      )}
+                      {targetPlayer && selectedTargetAvailable <= 0 && (
+                        <div className="mt-2 bg-red-500/10 border border-red-500 rounded-lg p-2 text-red-400 text-sm font-semibold">
+                          No available balance can't file lawsuit
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </>
             )}
 

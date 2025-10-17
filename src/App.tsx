@@ -429,7 +429,8 @@ function App() {
 
       case 'insurance':
         const insuranceAmount = action.amount || 0;
-        if (insuranceAmount > 0 && insuranceAmount <= currentPlayer.money) {
+        const available = getAvailableMoney(currentPlayer);
+        if (insuranceAmount > 0 && insuranceAmount <= available) {
           await supabase
             .from('players')
             .update({
@@ -718,23 +719,34 @@ function App() {
         const hasCard = bluffer.cards.includes(action.claimedCard);
 
         if (hasCard) {
-          // WRONG CALL: caller pays $100 or loses a card
-          const callerAvailable = (caller.money ?? 0) - (caller.insurance_amount ?? 0) - (caller.invested_amount ?? 0);
+          // WRONG CALL: caller pays $100 or loses a card (unsecure insurance first)
           let lostMoney = false;
           let lostCard = false;
-          
-          // Track caller balance after penalty to avoid clobbering with later tax update
-          let callerMoneyAfterPenalty = caller.money;
-          
-          if (callerAvailable >= 100) {
+
+          // Start from current money
+          let callerMoneyAfterPenalty = caller.money ?? 0;
+
+          // Unsecure insured funds first
+          const callerInsured = caller.insurance_amount ?? 0;
+          if (callerInsured > 0) {
             await supabase
               .from('players')
-              .update({ money: caller.money - 100 })
+              .update({
+                money: callerMoneyAfterPenalty + callerInsured,
+                insurance_amount: 0
+              })
+              .eq('id', caller.id);
+            callerMoneyAfterPenalty += callerInsured;
+          }
+
+          if (callerMoneyAfterPenalty >= 100) {
+            await supabase
+              .from('players')
+              .update({ money: callerMoneyAfterPenalty - 100 })
               .eq('id', caller.id);
             callerMoneyAfterPenalty -= 100;
             lostMoney = true;
           } else {
-            // Lose a card (not secured money)
             if (caller.id === currentPlayerId) {
               setCardLossSelection({
                 reason: 'bluff_call_failed',
@@ -768,7 +780,7 @@ function App() {
 
               await supabase
                 .from('players')
-                .update({ money: callerMoneyAfterPenalty + taxAmount })
+                .update({ money: taxer.money + taxAmount })
                 .eq('id', taxer.id);
             }
 
@@ -823,38 +835,61 @@ function App() {
             // Generate a fresh card to replace the revealed Rebel
             const { generateFreshCards } = await import('./lib/gameLogic');
             const replacementCard = generateFreshCards(1)[0];
-            
+
             // Replace the revealed Rebel card with a new card
             const thiefNewCards = bluffer.cards.map(card => 
               card === action.claimedCard ? replacementCard : card
             );
-            
+
             await supabase
               .from('players')
               .update({ cards: thiefNewCards })
               .eq('id', bluffer.id);
           }
         } else {
-          // CORRECT CALL: bluffer pays $100 or loses a card
-          const blufferAvailable = bluffer.money - bluffer.insurance_amount - bluffer.invested_amount;
+          // CORRECT CALL: bluffer pays $100 or loses a card (unsecure insurance first)
           let lostMoney = false;
           let lostCard = false;
 
-          let blufferMoneyAfterPenalty = bluffer.money;
-          if (blufferAvailable >= 100) {
+          // Start from current money
+          let blufferMoneyAfterPenalty = bluffer.money ?? 0;
+
+          // Unsecure insured funds first
+          const blufferInsured = bluffer.insurance_amount ?? 0;
+          if (blufferInsured > 0) {
             await supabase
               .from('players')
-              .update({ money: bluffer.money - 100 })
+              .update({
+                money: blufferMoneyAfterPenalty + blufferInsured,
+                insurance_amount: 0
+              })
+              .eq('id', bluffer.id);
+            blufferMoneyAfterPenalty += blufferInsured;
+          }
+
+          if (blufferMoneyAfterPenalty >= 100) {
+            await supabase
+              .from('players')
+              .update({ money: blufferMoneyAfterPenalty - 100 })
               .eq('id', bluffer.id);
             blufferMoneyAfterPenalty -= 100;
             lostMoney = true;
           } else {
-            const newCards = [...bluffer.cards];
-            newCards.pop();
-            await supabase
-              .from('players')
-              .update({ cards: newCards })
-              .eq('id', bluffer.id);
+            if (bluffer.id === currentPlayerId) {
+              setCardLossSelection({
+                reason: 'bluff_call_correct',
+                callerName: caller.player_name,
+                targetName: bluffer.player_name
+              });
+            } else {
+              // Fallback: if not on losing player's client, drop last card
+              const newCards = [...bluffer.cards];
+              newCards.pop();
+              await supabase
+                .from('players')
+                .update({ cards: newCards })
+                .eq('id', bluffer.id);
+            }
             lostCard = true;
           }
 
@@ -993,32 +1028,39 @@ function App() {
 
           // If calling bluff against an insurance claim and the claim was fake
           if (action.context === 'insurance') {
-            // Find the original insurance action
-            const insuranceAction = [...existingActions].reverse().find(a => 
-              a.type === 'insurance' && 
+            const insuranceAction = [...existingActions].reverse().find(a =>
+              a.type === 'insurance' &&
               a.playerId === bluffer.id &&
               a.claimedCard === '4'
             );
 
             if (insuranceAction) {
-              // Remove the insurance amount from the bluffer
               const insuranceAmount = insuranceAction.amount || 0;
+
               await supabase
                 .from('players')
-                .update({ 
-                  money: bluffer.money - insuranceAmount,
-                  insurance_amount: 0 
+                .update({
+                  money: blufferMoneyAfterPenalty + insuranceAmount,
+                  insurance_amount: Math.max(0, (bluffer.insurance_amount ?? 0) - insuranceAmount)
                 })
                 .eq('id', bluffer.id);
-              
-              // Show dialog to the bluffer if they're the current player
+
+              if (caller.id === currentPlayerId) {
+                showDialog({
+                  type: 'insurance',
+                  title: 'BLUFF CALLED!',
+                  message: `You called ${bluffer.player_name}'s bluff. They can't secure the money and lose $100.`,
+                  targetPlayer: caller.player_name,
+                  amount: 100
+                });
+              }
               if (bluffer.id === currentPlayerId) {
                 showDialog({
                   type: 'insurance',
                   title: 'BLUFF CALLED!',
-                  message: `${caller.player_name} called your bluff! You didn't have a Shield card and lost your insurance of $${insuranceAmount}!`,
+                  message: `${caller.player_name} called your bluff! You can't secure the money and lose $100.`,
                   targetPlayer: bluffer.player_name,
-                  amount: insuranceAmount
+                  amount: 100
                 });
               }
             }
@@ -1300,7 +1342,7 @@ function App() {
       if (lastTax) {
         const taxerId = lastTax.playerId;
 
-        // Only consider positive charges
+        // Only consider positive charges (players you can actually collect from)
         const taxedPlayers = Object.entries(lastTax.charges || {})
           .filter(([_, amt]) => (amt as number) > 0)
           .map(([pid]) => pid);
@@ -1352,6 +1394,12 @@ function App() {
 
         // If any taxed player unresolved, hold the attacker's turn
         const allResolved = taxedPlayers.every(isResolved);
+
+        // NEW: if attacker ignored a block and there are no other collectible tax targets, end turn now
+        if (action.type === 'ignore_block' && allResolved) {
+          return true;
+        }
+
         return allResolved;
       }
 

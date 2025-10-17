@@ -129,13 +129,66 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   // - target can call bluff on a steal claim
   // - anyone can call bluff on an insurance claim
   const callBluffContextAction =
-    (lastAction?.type === 'tax' && lastAction.playerId !== currentPlayer.id) ||
-    (lastAction?.type === 'block_tax' && lastAction.taxerId === currentPlayer.id) ||
-    (lastAction?.type === 'steal' && lastAction.targetId === currentPlayer.id) ||
-    (lastAction?.type === 'insurance' && lastAction.playerId !== currentPlayer.id) ||
-    (lastAction?.type === 'invest' && lastAction.playerId !== currentPlayer.id)
-      ? lastAction
-      : null;
+    [...phaseActions].reverse().find((a) => {
+      if (currentPhase === 'duel') return false;
+
+      if (a.type === 'tax') {
+        return a.playerId !== currentPlayer.id;
+      }
+
+      if (a.type === 'block_tax') {
+        return (
+          a.taxerId === currentPlayer.id &&
+          !phaseActions.some(
+            (r) =>
+              (r.type === 'call_bluff' &&
+                r.context === 'block_tax' &&
+                r.targetPlayerId === a.playerId) ||
+              (r.type === 'ignore_block' &&
+                r.context === 'block_tax' &&
+                r.targetPlayerId === a.playerId)
+          )
+        );
+      }
+
+      if (a.type === 'steal') {
+        return (
+          a.targetId === currentPlayer.id &&
+          !phaseActions.some(
+            (r) =>
+              r.type === 'call_bluff' &&
+              r.context === 'steal' &&
+              r.targetPlayerId === a.playerId
+          )
+        );
+      }
+
+      if (a.type === 'invest') {
+        return (
+          a.playerId !== currentPlayer.id &&
+          !phaseActions.some(
+            (r) =>
+              r.type === 'call_bluff' &&
+              r.context === 'invest' &&
+              r.targetPlayerId === a.playerId
+          )
+        );
+      }
+
+      if (a.type === 'insurance') {
+        return (
+          a.playerId !== currentPlayer.id &&
+          !phaseActions.some(
+            (r) =>
+              r.type === 'call_bluff' &&
+              r.context === 'insurance' &&
+              r.targetPlayerId === a.playerId
+          )
+        );
+      }
+
+      return false;
+    }) || null;
 
   // Find all pending blocks that the current player (taxer) can call bluff on
   const pendingTaxBlocks = phaseActions.filter(action => 
@@ -1234,7 +1287,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
             <div className="bg-red-500/10 border border-red-500 rounded-lg p-3 mb-6">
               <p className="text-red-400 text-sm font-semibold">WARNING:</p>
               <p className="text-slate-400 text-xs mt-1">
-                If you're wrong, you must pay $100 or lose a card. Secured/invested money cannot be used.
+                If you're wrong, insured funds are unsecured first, then you pay $100.
+                If you still can't pay, you must lose a card.
               </p>
             </div>
             <div className="space-y-3">

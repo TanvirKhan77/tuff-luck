@@ -514,6 +514,11 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
         return 'GAME';
     }
   };
+  const phaseAny = room.current_phase as any;
+  const winnerPlayerName =
+    room.status === 'finished' && phaseAny?.winner
+      ? players.find(p => p.id === phaseAny.winner)?.player_name ?? null
+      : null;
 
   const getAvailableMoney = (player: Player) => {
     return player.money - player.insurance_amount - player.invested_amount;
@@ -753,9 +758,12 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
         <div className="bg-slate-800 rounded-2xl shadow-2xl p-6 mb-6 border border-slate-700">
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-3xl font-black text-white mb-1">TUFF LUCK</h1>
-              <p className="text-emerald-500 font-bold">{getPhaseDisplay()}</p>
-            </div>
+                  <h1 className="text-3xl font-black text-white mb-1">TUFF LUCK</h1>
+                  <p className="text-emerald-500 font-bold">{getPhaseDisplay()}</p>
+                  {room.status === 'finished' && winnerPlayerName && (
+                    <p className="text-slate-300 font-semibold">Winner: {winnerPlayerName}</p>
+                  )}
+                </div>
             <div className="text-right">
               {/* Exit icon button above room code */}
               <div className="flex justify-end">

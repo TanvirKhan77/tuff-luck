@@ -19,7 +19,7 @@ function App() {
 
   // Dialog state
   const [activeDialog, setActiveDialog] = useState<{
-    type: 'lawsuit' | 'tax' | 'steal' | 'bribe' | 'invest' | 'insurance';
+    type: 'lawsuit' | 'tax' | 'steal' | 'bribe' | 'invest' | 'insurance' | 'duel';
     title: string;
     message: string;
     targetPlayer?: string;
@@ -46,6 +46,10 @@ function App() {
     investmentBonus: number;
     loserLostInvestment: number;
   } | null>(null);
+
+  // Track last shown duel start/result to avoid duplicate dialogs
+  const [lastShownDuelStartIndex, setLastShownDuelStartIndex] = useState<number | null>(null);
+  const [lastShownDuelResultCount, setLastShownDuelResultCount] = useState<number>(0);
 
   const [cardLossSelection, setCardLossSelection] = useState<{
     reason: string;
@@ -114,6 +118,45 @@ function App() {
       supabase.removeChannel(channel);
     };
   }, [gameRoom?.id, appState]);
+
+  useEffect(() => {
+    if (!gameRoom || !currentPlayer) return;
+    const phase = gameRoom.current_phase;
+    const actions = phase?.actions || [];
+    const lastAction = actions.length > 0 ? actions[actions.length - 1] : null;
+
+    // Show duel start dialog for both duel participants
+    if (gameRoom.status === 'duel' && lastAction?.type === 'duel_start') {
+      const pair: string[] = lastAction.pair || phase.duel_pairs || [];
+      const roundIndex: number = lastAction.roundIndex ?? (phase.duel_round_index ?? 0);
+      if (pair.includes(currentPlayer.id) && lastShownDuelStartIndex !== roundIndex) {
+        const opponentId = pair[0] === currentPlayer.id ? pair[1] : pair[0];
+        const opponent = players.find(p => p.id === opponentId);
+        showDialog({
+          type: 'duel',
+          title: 'DUEL START!',
+          message: `You are dueling ${opponent?.player_name || 'your opponent'}. Reveal a card.`,
+        });
+        setLastShownDuelStartIndex(roundIndex);
+      }
+    }
+
+    // Show duel result dialog for everyone when a duel_result action is recorded
+    if (lastAction?.type === 'duel_result' && actions.length !== lastShownDuelResultCount) {
+      setDuelResultDialog({
+        winnerName: lastAction.winnerName,
+        loserName: lastAction.loserName,
+        winnerCard: lastAction.winnerCard,
+        loserCard: lastAction.loserCard,
+        winnerGained: typeof lastAction.winnerGained === 'number'
+          ? lastAction.winnerGained
+          : (lastAction.winnerId ? 100 : 0),
+        investmentBonus: lastAction.investmentBonus ?? 0,
+        loserLostInvestment: lastAction.loserLostInvestment ?? 0,
+      });
+      setLastShownDuelResultCount(actions.length);
+    }
+  }, [gameRoom?.current_phase?.actions, gameRoom?.status, currentPlayer?.id, players, lastShownDuelStartIndex, lastShownDuelResultCount]);
 
   const loadPlayers = async (roomId?: string) => {
     const id = roomId || gameRoom?.id;
@@ -551,6 +594,16 @@ function App() {
             amount: action.amount,
             claimedCard: action.claimedCard || 'J'
           }];
+
+          // Show target player name and invested amount to the investor
+          const targetPlayerName = players.find(p => p.id === action.targetId)?.player_name || 'Unknown';
+          showDialog({
+            type: 'invest',
+            title: 'BOOKIE INVESTMENT',
+            message: `You invested $${action.amount} on ${targetPlayerName}.`,
+            targetPlayer: targetPlayerName,
+            amount: action.amount
+          });
         } else {
           // Persist invalid attempt
           newActions = [...existingActions, action];
@@ -1035,43 +1088,48 @@ function App() {
           };
 
           const settleInvestments = async (winnerId: string | null, loserId: string | null, isDraw: boolean) => {
-            // Payout investors based on invest actions targeting the pair
+            // Aggregate invest amounts per investor on this pair
             const investActions = newActions.filter(a => a.type === 'invest') as Array<{ playerId: string; targetId: string; amount: number }>;
-            const investorsOnWinner = !winnerId ? [] : investActions.filter(a => a.targetId === winnerId);
-            const investorsOnLoser = !loserId ? [] : investActions.filter(a => a.targetId === loserId);
-            const pairInvestors = investActions.filter(a => a.targetId === myPair[0] || a.targetId === myPair[1]);
+            const pairTargets = myPair;
+            const pairInvestActions = investActions.filter(a => pairTargets.includes(a.targetId));
+
+            const byInvestor: Record<string, { onWinner: number; onLoser: number; totalOnPair: number }> = {};
+            for (const ia of pairInvestActions) {
+              const inv = byInvestor[ia.playerId] || { onWinner: 0, onLoser: 0, totalOnPair: 0 };
+              inv.totalOnPair += ia.amount;
+              if (!isDraw) {
+                if (winnerId && ia.targetId === winnerId) inv.onWinner += ia.amount;
+                if (loserId && ia.targetId === loserId) inv.onLoser += ia.amount;
+              }
+              byInvestor[ia.playerId] = inv;
+            }
+
+            // Apply payouts/losses per investor
+            for (const [investorId, agg] of Object.entries(byInvestor)) {
+              const investor = players.find(p => p.id === investorId)!;
+              let newMoney = investor.money;
+              // Remove pair-related invested amounts from secured pool
+              let newInvestedAmount = Math.max((investor.invested_amount || 0) - agg.totalOnPair, 0);
+
+              if (!isDraw) {
+                // Winner payout: double the amount invested on the winner
+                if (agg.onWinner > 0) {
+                  newMoney += agg.onWinner * 2;
+                }
+                // Loser investments are forfeited; no money added
+              }
+              // Draw: all pair-related investments are lost; no money added
+
+              await supabase
+                .from('players')
+                .update({ money: newMoney, invested_amount: newInvestedAmount })
+                .eq('id', investor.id);
+            }
 
             if (winnerId && !isDraw) {
-              // Winner gets +$100
+              // Winner gets base duel payout
               const winner = players.find(p => p.id === winnerId)!;
               await supabase.from('players').update({ money: winner.money + 100 }).eq('id', winner.id);
-
-              // Double investments for anyone who invested on the winner (including self if targetId === playerId)
-              for (const ia of investorsOnWinner) {
-                const investor = players.find(p => p.id === ia.playerId)!;
-                if (investor.invested_amount > 0) {
-                  await supabase
-                    .from('players')
-                    .update({ money: investor.money + investor.invested_amount, invested_amount: 0 })
-                    .eq('id', investor.id);
-                }
-              }
-
-              // All investments on loser are lost
-              for (const ia of investorsOnLoser) {
-                const investor = players.find(p => p.id === ia.playerId)!;
-                if (investor.invested_amount > 0) {
-                  await supabase.from('players').update({ invested_amount: 0 }).eq('id', investor.id);
-                }
-              }
-            } else {
-              // Draw: all pair-related investments are lost
-              for (const ia of pairInvestors) {
-                const investor = players.find(p => p.id === ia.playerId)!;
-                if (investor.invested_amount > 0) {
-                  await supabase.from('players').update({ invested_amount: 0 }).eq('id', investor.id);
-                }
-              }
             }
           };
 
@@ -1094,11 +1152,31 @@ function App() {
               investmentBonus: 0,
               loserLostInvestment: 0
             });
+
+            // Persist duel result so all clients can show the winner dialog
+            newActions = [
+              ...newActions,
+              {
+                type: 'duel_result',
+                pair: myPair,
+                roundIndex: phase.duel_round_index ?? 0,
+                winnerId: winnerPlayer.id,
+                loserId: loserPlayer.id,
+                winnerName: winnerPlayer.player_name,
+                loserName: loserPlayer.player_name,
+                winnerCard: winnerAction.card,
+                loserCard: loserAction.card,
+                winnerGained: 100,
+                investmentBonus: 0,
+                loserLostInvestment: 0
+              }
+            ];
           } else {
             // Draw: no $100 payout, lose all pair-related investments
             await settleInvestments(null, null, true);
             await replaceRevealedCard(p1, a1.card);
             await replaceRevealedCard(p2, a2.card);
+
             setDuelResultDialog({
               winnerName: 'DRAW',
               loserName: 'DRAW',
@@ -1108,6 +1186,25 @@ function App() {
               investmentBonus: 0,
               loserLostInvestment: 0
             });
+
+            // Persist draw result for all clients
+            newActions = [
+              ...newActions,
+              {
+                type: 'duel_result',
+                pair: myPair,
+                roundIndex: phase.duel_round_index ?? 0,
+                winnerId: null,
+                loserId: null,
+                winnerName: 'DRAW',
+                loserName: 'DRAW',
+                winnerCard: a1.card,
+                loserCard: a2.card,
+                winnerGained: 0,
+                investmentBonus: 0,
+                loserLostInvestment: 0
+              }
+            ];
           }
 
           // Mark pair as resolved
@@ -1157,7 +1254,13 @@ function App() {
                   duel_round_index: 0,
                   duel_pairs: tieSchedule[0],
                   pairs_resolved: [],
-                  actions: []
+                  actions: [
+                    {
+                      type: 'duel_start',
+                      pair: tieSchedule[0],
+                      roundIndex: 0
+                    }
+                  ]
                 };
               } else {
                 // Winner by highest amount
@@ -1177,58 +1280,32 @@ function App() {
       }
     }
 
-    // Check if we need to advance turn after tax resolution
     const shouldAdvanceTurn = () => {
-      // Explicitly end turn on chicken_out, regardless of pending prompts
+      // Explicitly end turn on chicken_out
       if (action.type === 'chicken_out') {
         return true;
       }
 
-      const lastTax = [...newActions].reverse().find(a => a.type === 'tax');
-
-      // Attacker explicitly ends turn
+      // Attacker can end turn by ignoring all blocks
       if (action.type === 'ignore_blocks') {
         return true;
       }
 
-      // NEW: Hold turn on invest until bluff resolved or ignored
-      const lastInvestIdx = [...newActions].reduceRight(
-        (pos, a, idx) => (pos !== -1 ? pos : a.type === 'invest' ? idx : -1),
-        -1
-      );
-      if (lastInvestIdx !== -1) {
-        const afterInvest = newActions.slice(lastInvestIdx + 1);
-        const investResolved =
-          afterInvest.some(
-            (a) =>
-              (a.type === 'call_bluff' &&
-                a.context === 'invest' &&
-                typeof a.wasCorrect !== 'undefined') ||
-              a.type === 'ignore_invest'
-          );
-        if (!investResolved) {
-          return false;
-        }
-      }
+      const activePlayers = players.filter(p => p.is_active);
+      const currentTurnPlayer = activePlayers[gameRoom.current_phase.currentPlayerIndex || 0];
+      const currentTurnPlayerId = currentTurnPlayer?.id;
 
-      // NEW: Correct bluff on Rebel steal cancels the steal and ends the thief's turn
-      if (action.type === 'call_bluff' && action.context === 'steal' && action.wasCorrect === true) {
-        return true;
-      }
-
-      // NEW: Any bluff resolution on Bookie invest ends investor’s turn
-      if (action.type === 'call_bluff' && action.context === 'invest') {
-        return true;
-      }
-
+      // 1) Shark tax resolution gating (primary)
+      const lastTax = [...newActions].reverse().find(a => a.type === 'tax');
       if (lastTax) {
         const taxerId = lastTax.playerId;
-        // Only include players with a positive charge
+
+        // Only consider positive charges
         const taxedPlayers = Object.entries(lastTax.charges || {})
           .filter(([_, amt]) => (amt as number) > 0)
           .map(([pid]) => pid);
 
-        // Per-player resolution: pay, call bluff on attacker, or block resolved (bluff resolved or ignored)
+        // Per-player resolution: pay, call bluff on attacker, or block resolved (ignored or bluff resolved)
         const isResolved = (taxedId: string) => {
           const hasPayed = newActions.some(
             a => a.type === 'pay_tax' && a.taxerId === taxerId && a.playerId === taxedId
@@ -1264,8 +1341,8 @@ function App() {
               typeof a.wasCorrect !== 'undefined'
           );
 
-          // If there was a block, consider it resolved only when either ignored or bluff resolved
           if (blocked) {
+            // Block is resolved when ignored or bluff outcome recorded
             return ignoredBlock || bluffResolvedOnBlock;
           }
 
@@ -1273,11 +1350,51 @@ function App() {
           return hasPayed || calledBluffOnTax;
         };
 
+        // If any taxed player unresolved, hold the attacker's turn
         const allResolved = taxedPlayers.every(isResolved);
         return allResolved;
       }
 
-      // Normal advancement for other actions
+      // 2) Bookie invest gating ONLY for the current turn's player (secondary)
+      const lastInvestIdx = [...newActions].reduceRight(
+        (pos, a, idx) =>
+          pos !== -1
+            ? pos
+            : (a.type === 'invest' && a.playerId === currentTurnPlayerId) ? idx : -1,
+        -1
+      );
+
+      if (lastInvestIdx !== -1) {
+        const afterInvest = newActions.slice(lastInvestIdx + 1);
+        const investResolved =
+          afterInvest.some(
+            (a) =>
+              (a.type === 'call_bluff' &&
+                a.context === 'invest' &&
+                typeof a.wasCorrect !== 'undefined') ||
+              a.type === 'ignore_invest'
+          );
+
+        // Hold investor's turn until invest bluff is resolved or ignored
+        if (!investResolved) {
+          return false;
+        }
+
+        // If this action resolved the invest, end investor's turn
+        if (
+          (action.type === 'call_bluff' && action.context === 'invest') ||
+          action.type === 'ignore_invest'
+        ) {
+          return true;
+        }
+      }
+
+      // 3) Correct bluff on Rebel steal cancels the steal and ends the thief's turn
+      if (action.type === 'call_bluff' && action.context === 'steal' && action.wasCorrect === true) {
+        return true;
+      }
+
+      // 4) Normal advancement for other actions
       return ![
         'duel_card',
         'block_tax',
@@ -1317,7 +1434,13 @@ function App() {
             duel_round_index: 0,
             duel_pairs: schedule[0],
             pairs_resolved: [],
-            actions: []
+            actions: [
+              {
+                type: 'duel_start',
+                pair: schedule[0],
+                roundIndex: 0
+              }
+            ]
           } as any;
         } else if (gameRoom.status === 'duel') {
           nextStatus = 'duel';
@@ -1438,7 +1561,7 @@ function App() {
   };
 
   const showDialog = (dialog: {
-    type: 'lawsuit' | 'tax' | 'steal' | 'bribe' | 'invest' | 'insurance';
+    type: 'lawsuit' | 'tax' | 'steal' | 'bribe' | 'invest' | 'insurance' | 'duel';
     title: string;
     message: string;
     targetPlayer?: string;
@@ -1595,26 +1718,37 @@ function App() {
               <h3 className="text-2xl font-bold text-green-500 mb-4">
                 DUEL COMPLETE!
               </h3>
-              
+
+              {/* Winner / Loser cards */}
               <div className="mb-6">
                 <div className="bg-slate-700 rounded-lg p-4 mb-4">
                   <p className="text-white font-bold mb-2">Winner: {duelResultDialog.winnerName}</p>
                   <p className="text-slate-300">Card: {duelResultDialog.winnerCard}</p>
                 </div>
-                
                 <div className="bg-slate-700 rounded-lg p-4 mb-4">
                   <p className="text-white font-bold mb-2">Loser: {duelResultDialog.loserName}</p>
                   <p className="text-slate-300">Card: {duelResultDialog.loserCard}</p>
                 </div>
 
-                <div className="bg-green-900/30 border border-green-500 rounded-lg p-4">
-                  <p className="text-green-400 font-bold mb-2">Winner Rewards:</p>
-                  <p className="text-white">+$100 (duel victory)</p>
-                  {duelResultDialog.investmentBonus > 0 && (
-                    <p className="text-green-300">+${duelResultDialog.investmentBonus} (investment doubled)</p>
-                  )}
-                </div>
+                {/* Only show rewards if not a draw */}
+                {duelResultDialog.winnerName !== 'DRAW' && (
+                  <div className="bg-green-900/30 border border-green-500 rounded-lg p-4">
+                    <p className="text-green-400 font-bold mb-2">Winner Rewards:</p>
+                    <p className="text-white">+$100 (duel victory)</p>
+                    {duelResultDialog.investmentBonus > 0 && (
+                      <p className="text-green-300">+${duelResultDialog.investmentBonus} (investment doubled)</p>
+                    )}
+                  </div>
+                )}
 
+                {/* Draw message */}
+                {duelResultDialog.winnerName === 'DRAW' && (
+                  <div className="bg-slate-700 rounded-lg p-4">
+                    <p className="text-slate-300">It’s a draw. No rewards or payouts.</p>
+                  </div>
+                )}
+
+                {/* Loser penalties (only when applicable) */}
                 {duelResultDialog.loserLostInvestment > 0 && (
                   <div className="bg-red-900/30 border border-red-500 rounded-lg p-4 mt-4">
                     <p className="text-red-400 font-bold mb-2">Loser Penalties:</p>

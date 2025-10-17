@@ -1900,6 +1900,58 @@ function App() {
           onCardSelectionChange={setCardSelection}
         />
       )}
+
+      {/* NEW: Duel Result Dialog */}
+      {duelResultDialog && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
+          <div className="bg-slate-800 rounded-xl border border-slate-700 p-6 w-full max-w-md shadow-xl">
+            <h2 className="text-xl font-bold text-white mb-4">Duel Result</h2>
+
+            <div className="mb-3">
+              <div className="text-slate-300 font-semibold">
+                Winner: <span className="text-emerald-400">{duelResultDialog.winnerName}</span>
+              </div>
+              <div className="text-slate-400 text-sm">
+                Card: {duelResultDialog.winnerCard}
+              </div>
+            </div>
+
+            <div className="mb-4">
+              <div className="text-slate-300 font-semibold">
+                Loser: <span className="text-red-400">{duelResultDialog.loserName}</span>
+              </div>
+              <div className="text-slate-400 text-sm">
+                Card: {duelResultDialog.loserCard}
+              </div>
+            </div>
+
+            <div className="text-emerald-400 font-bold mb-2">
+              +${duelResultDialog.winnerGained} to winner
+            </div>
+
+            {duelResultDialog.investmentBonus > 0 && (
+              <div className="text-emerald-400 text-sm mb-2">
+                Investors gained ${duelResultDialog.investmentBonus}
+              </div>
+            )}
+
+            {duelResultDialog.loserLostInvestment > 0 && (
+              <div className="text-red-400 text-sm mb-4">
+                Loser lost ${duelResultDialog.loserLostInvestment} investments
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                onClick={closeDuelResultDialog}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-lg transition-all"
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

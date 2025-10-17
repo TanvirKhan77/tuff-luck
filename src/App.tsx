@@ -63,6 +63,19 @@ function App() {
     amount: number;
   } | null>(null);
 
+  const [joinError, setJoinError] = useState<string>('');
+
+  // Dialog function to show various game dialogs
+  const showDialog = (dialog: {
+    type: 'lawsuit' | 'tax' | 'steal' | 'bribe' | 'invest' | 'insurance' | 'duel';
+    title: string;
+    message: string;
+    targetPlayer?: string;
+    amount?: number;
+  }) => {
+    setActiveDialog(dialog);
+  };
+
   useEffect(() => {
     // Initialize auth session
     supabase.auth.getUser().then(({ data }) => {
@@ -76,7 +89,47 @@ function App() {
     };
   }, []);
 
-  const [joinError, setJoinError] = useState<string>(''); // add join error state
+  const handleClearJoinError = () => {
+    setJoinError('');
+  };
+
+  const handleEmailSignUp = async (email: string, password: string) => {
+    const { error } = await supabase.auth.signUp({
+      email,
+      password,
+    });
+    if (error) {
+      console.error('Sign up error:', error);
+    }
+  };
+
+  const handleEmailSignIn = async (email: string, password: string) => {
+    const { error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
+    if (error) {
+      console.error('Sign in error:', error);
+      throw error;
+    }
+  };
+
+  const handleSignOut = async () => {
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      console.error('Sign out error:', error);
+    }
+  };
+
+  const handleResendConfirmation = async (email: string) => {
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email,
+    });
+    if (error) {
+      console.error('Resend confirmation error:', error);
+    }
+  };
 
   useEffect(() => {
     if (!gameRoom) return;
@@ -130,8 +183,7 @@ function App() {
       const pair: string[] = lastAction.pair || phase.duel_pairs || [];
       const roundIndex: number = lastAction.roundIndex ?? (phase.duel_round_index ?? 0);
       if (pair.includes(currentPlayer.id) && lastShownDuelStartIndex !== roundIndex) {
-        const opponentId = pair[0] === currentPlayer.id ? pair[1] : pair[0];
-        const opponent = players.find(p => p.id === opponentId);
+        const opponent = players.find(p => p.id === (pair[0] === currentPlayer.id ? pair[1] : pair[0]));
         showDialog({
           type: 'duel',
           title: 'DUEL START!',
@@ -395,7 +447,6 @@ function App() {
     switch (action.type) {
       case 'tax': {
         const charges: Record<string, number> = {};
-        let totalCollected = 0;
 
         for (const player of players) {
           if (player.id !== action.playerId && player.is_active) {
@@ -427,7 +478,7 @@ function App() {
         break;
       }
 
-      case 'insurance':
+      case 'insurance': {
         const insuranceAmount = action.amount || 0;
         const available = getAvailableMoney(currentPlayer);
         if (insuranceAmount > 0 && insuranceAmount <= available) {
@@ -439,17 +490,58 @@ function App() {
             })
             .eq('id', currentPlayer.id);
 
-          // Persist insurance action with claimedCard for bluff UI/logic
-          newActions = [...existingActions, { 
-            ...action, 
-            claimedCard: action.claimedCard || '4', 
-            amount: insuranceAmount 
+          // Persist insurance with claimedCard and timestamp for bluff UI/logic
+          newActions = [...existingActions, {
+            ...action,
+            claimedCard: action.claimedCard || '4',
+            amount: insuranceAmount,
+            ts: Date.now()
           }];
+
+          // Auto-ignore insurance after 5 seconds if no bluff call was made
+          const insurerId = currentPlayer.id;
+          setTimeout(async () => {
+            try {
+              const { data: roomLatest } = await supabase
+                .from('game_rooms')
+                .select('id, current_phase')
+                .eq('id', gameRoom.id)
+                .single();
+
+              const actions = roomLatest?.current_phase?.actions || [];
+
+               // Find the last insurance by this insurer in the current phase
+               const lastInsuranceIdx = [...actions].reduceRight(
+                 (pos: number, a: any, idx: number) =>
+                   pos !== -1
+                     ? pos
+                     : (a.type === 'insurance' && a.playerId === insurerId) ? idx : -1,
+                 -1
+               );
+
+              if (lastInsuranceIdx === -1) return;
+
+              const afterInsurance = actions.slice(lastInsuranceIdx + 1);
+              const insuranceResolved = afterInsurance.some(
+                (a: any) =>
+                  (a.type === 'call_bluff' && a.context === 'insurance' && typeof a.wasCorrect !== 'undefined') ||
+                  a.type === 'ignore_insurance'
+              );
+
+              if (!insuranceResolved) {
+                // Trigger ignore to resolve insurance and advance turn
+                await handleGameAction({ type: 'ignore_insurance', playerId: insurerId });
+              }
+            } catch (_e) {
+              // Silently ignore timer errors
+            }
+          }, 5000);
         } else {
           // Persist no-op/invalid attempt for visibility
           newActions = [...existingActions, action];
         }
         break;
+      }
 
       case 'bribe':
         // Q: Break insurance ($25) — unsecure insured funds back to money
@@ -489,48 +581,41 @@ function App() {
         }
         break;
 
-      case 'lawsuit':
+      case 'lawsuit': {
         const lawsuitTarget = players.find(p => p.id === action.targetId);
         const lawyer = players.find(p => p.id === action.playerId);
-        
-        if (lawsuitTarget && lawyer) {
-          // Lawyer pays $25 filing fee (goes to bank - not tracked)
-          const vulnerable = getAvailableMoney(lawsuitTarget);
-          const lawsuitAmount = Math.floor(vulnerable * 0.5);
-          
-          // Update lawyer: pay $25 filing fee
+
+        if (lawsuitTarget && lawyer && lawyer.money >= 25) {
+          // Charge filing fee to lawyer immediately
           await supabase
             .from('players')
             .update({ money: lawyer.money - 25 })
             .eq('id', lawyer.id);
-          
-          // Update target: lose 50% of vulnerable money
-          await supabase
-            .from('players')
-            .update({ money: lawsuitTarget.money - lawsuitAmount })
-            .eq('id', lawsuitTarget.id);
-          
-          // Show dialog to target player if they're the current player
+
+          // Record the lawsuit; do NOT deduct target’s funds yet
+          newActions = [...existingActions, {
+            ...action,
+            claimedCard: action.claimedCard || 'A',
+            filingFee: 25,
+            targetPlayerName: lawsuitTarget.player_name,
+            lawyerPlayerName: lawyer.player_name
+          }];
+
+          // Prompt target to respond if they’re the current player
           if (lawsuitTarget.id === currentPlayerId) {
             showDialog({
               type: 'lawsuit',
               title: 'LAWSUIT FILED AGAINST YOU!',
-              message: `${lawyer.player_name} filed a lawsuit against you and won $${lawsuitAmount}!`,
-              targetPlayer: lawsuitTarget.player_name,
-              amount: lawsuitAmount
+              message: `${lawyer.player_name} (Lawyer) filed a lawsuit. Call bluff or accept.`,
+              targetPlayer: lawsuitTarget.player_name
             });
           }
-          
-          // Add lawsuit action to track the filing
-          newActions = [...existingActions, { 
-            ...action, 
-            filingFee: 25,
-            lawsuitAmount,
-            targetPlayerName: lawsuitTarget.player_name,
-            lawyerPlayerName: lawyer.player_name
-          }];
+        } else {
+          // Invalid attempt (insufficient funds or bad target)
+          newActions = [...existingActions, action];
         }
         break;
+      }
 
       case 'steal':
         // Initial steal action - just record it for bluff calls
@@ -697,6 +782,50 @@ function App() {
         break;
       }
 
+      case 'ignore_insurance': {
+        // Record ignore to resolve insurance phase and allow turn to finish
+        newActions = [...existingActions, { ...action, context: 'insurance' }];
+        break;
+      }
+
+      case 'ignore_lawsuit': {
+        // Target ignores the lawsuit → lose 50% of unsecured money (bank)
+        const target = players.find(p => p.id === action.playerId);
+        // Link to the latest lawsuit in this phase for clarity
+        const lastLawsuit = [...existingActions].reverse().find(a => a.type === 'lawsuit');
+
+        if (target && lastLawsuit && lastLawsuit.targetId === target.id) {
+          const vulnerable = Math.max(target.money - (target.insurance_amount ?? 0) - (target.invested_amount ?? 0), 0);
+          const lawsuitAmount = Math.floor(vulnerable * 0.5);
+
+          if (lawsuitAmount > 0) {
+            await supabase
+              .from('players')
+              .update({ money: target.money - lawsuitAmount })
+              .eq('id', target.id);
+          }
+
+          if (target.id === currentPlayerId) {
+            showDialog({
+              type: 'lawsuit',
+              title: 'LAWSUIT ACCEPTED',
+              message: `You accepted the lawsuit and lost $${lawsuitAmount} (50% of unsecured funds).`,
+              targetPlayer: target.player_name,
+              amount: lawsuitAmount
+            });
+          }
+
+          newActions = [...existingActions, {
+            ...action,
+            context: 'lawsuit',
+            lawsuitAmount
+          }];
+        } else {
+          newActions = [...existingActions, action];
+        }
+        break;
+      }
+
       case 'call_bluff': {
         // Disallow bluff calls during duel phase
         if (gameRoom.status === 'duel' || gameRoom.current_phase?.phase === 'duel') {
@@ -737,6 +866,29 @@ function App() {
               })
               .eq('id', caller.id);
             callerMoneyAfterPenalty += callerInsured;
+          }
+
+          // If lawsuit context → apply 50% unsecured loss to the caller (target of lawsuit)
+          if (action.context === 'lawsuit') {
+            const vulnerable = Math.max(callerMoneyAfterPenalty - (caller.invested_amount ?? 0), 0);
+            const lawsuitAmount = Math.floor(vulnerable * 0.5);
+            if (lawsuitAmount > 0) {
+              await supabase
+                .from('players')
+                .update({ money: callerMoneyAfterPenalty - lawsuitAmount })
+                .eq('id', caller.id);
+              callerMoneyAfterPenalty -= lawsuitAmount;
+
+              if (caller.id === currentPlayerId) {
+                showDialog({
+                  type: 'lawsuit',
+                  title: 'BLUFF CALL FAILED',
+                  message: `You were wrong. You lost $${lawsuitAmount} (50% of unsecured funds) and face $100 penalty.`,
+                  targetPlayer: caller.player_name,
+                  amount: lawsuitAmount
+                });
+              }
+            }
           }
 
           if (callerMoneyAfterPenalty >= 100) {
@@ -902,6 +1054,30 @@ function App() {
             lostCard
           });
 
+          // Cancel the lawsuit if bluff was correct
+          if (action.context === 'lawsuit') {
+            action.lawsuitCancelled = true;
+
+            if (caller.id === currentPlayerId) {
+              showDialog({
+                type: 'lawsuit',
+                title: 'LAWSUIT CANCELED',
+                message: `You called ${bluffer.player_name}'s bluff. Lawsuit canceled; they pay $100 penalty.`,
+                targetPlayer: caller.player_name,
+                amount: lostMoney ? 100 : 0
+              });
+            }
+            if (bluffer.id === currentPlayerId) {
+              showDialog({
+                type: 'lawsuit',
+                title: 'BLUFF CALLED!',
+                message: `${caller.player_name} called your bluff. Lawsuit canceled and penalty applied.`,
+                targetPlayer: bluffer.player_name,
+                amount: lostMoney ? 100 : 0
+              });
+            }
+          }
+
           // Correct call against a fake Block Shark → reapply tax + $100 penalty (already in place)
           if (action.context === 'block_tax' && lastTax) {
             const taxAmount = lastTax.charges?.[bluffer.id] || 0;
@@ -1037,13 +1213,10 @@ function App() {
             if (insuranceAction) {
               const insuranceAmount = insuranceAction.amount || 0;
 
-              await supabase
-                .from('players')
-                .update({
-                  money: blufferMoneyAfterPenalty + insuranceAmount,
-                  insurance_amount: Math.max(0, (bluffer.insurance_amount ?? 0) - insuranceAmount)
-                })
-                .eq('id', bluffer.id);
+              // Secured funds were already moved back to money above; just mark and notify
+              action.wasCorrect = true;
+              action.insuranceCancelled = true;
+              action.refundAmount = insuranceAmount;
 
               if (caller.id === currentPlayerId) {
                 showDialog({
@@ -1058,9 +1231,9 @@ function App() {
                 showDialog({
                   type: 'insurance',
                   title: 'BLUFF CALLED!',
-                  message: `${caller.player_name} called your bluff! You can't secure the money and lose $100.`,
+                  message: `${caller.player_name} called your bluff! You can't secure the money and lose $100 penalty.`,
                   targetPlayer: bluffer.player_name,
-                  amount: 100
+                  amount: lostMoney ? 100 : 0
                 });
               }
             }
@@ -1334,292 +1507,190 @@ function App() {
       }
 
       const activePlayers = players.filter(p => p.is_active);
-      const currentTurnPlayer = activePlayers[gameRoom.current_phase.currentPlayerIndex || 0];
-      const currentTurnPlayerId = currentTurnPlayer?.id;
 
       // 1) Shark tax resolution gating (primary)
       const lastTax = [...newActions].reverse().find(a => a.type === 'tax');
       if (lastTax) {
-        const taxerId = lastTax.playerId;
 
         // Only consider positive charges (players you can actually collect from)
         const taxedPlayers = Object.entries(lastTax.charges || {})
-          .filter(([_, amt]) => (amt as number) > 0)
-          .map(([pid]) => pid);
+          .filter(([_, amount]) => (amount as number) > 0)
+          .map(([playerId, _]) => playerId);
 
-        // Per-player resolution: pay, call bluff on attacker, or block resolved (ignored or bluff resolved)
-        const isResolved = (taxedId: string) => {
-          const hasPayed = newActions.some(
-            a => a.type === 'pay_tax' && a.taxerId === taxerId && a.playerId === taxedId
-          );
-
-          const calledBluffOnTax = newActions.some(
-            a =>
-              a.type === 'call_bluff' &&
-              a.context === 'tax' &&
-              a.taxerId === taxerId &&
-              a.playerId === taxedId &&
-              typeof a.wasCorrect !== 'undefined'
-          );
-
-          const blocked = newActions.find(
-            a => a.type === 'block_tax' && a.taxerId === taxerId && a.playerId === taxedId
-          );
-
-          const ignoredBlock = newActions.some(
-            a =>
-              a.type === 'ignore_block' &&
-              a.context === 'block_tax' &&
-              a.taxerId === taxerId &&
-              a.targetPlayerId === taxedId
-          );
-
-          const bluffResolvedOnBlock = newActions.some(
-            a =>
-              a.type === 'call_bluff' &&
-              a.context === 'block_tax' &&
-              a.taxerId === taxerId &&
-              a.targetPlayerId === taxedId &&
-              typeof a.wasCorrect !== 'undefined'
-          );
-
-          if (blocked) {
-            // Block is resolved when ignored or bluff outcome recorded
-            return ignoredBlock || bluffResolvedOnBlock;
-          }
-
-          // Resolved by payment or bluff call on attacker
-          return hasPayed || calledBluffOnTax;
-        };
-
-        // If any taxed player unresolved, hold the attacker's turn
-        const allResolved = taxedPlayers.every(isResolved);
-
-        // NEW: if attacker ignored a block and there are no other collectible tax targets, end turn now
-        if (action.type === 'ignore_block' && allResolved) {
-          return true;
+        // Check if all taxed players have responded
+        const taxResponses = newActions.filter(a => 
+          a.type === 'pay_tax' || a.type === 'block_tax' || a.type === 'call_bluff'
+        );
+        
+        const respondedPlayers = taxResponses.map(r => r.playerId);
+        const allResponded = taxedPlayers.every(playerId => respondedPlayers.includes(playerId));
+        
+        if (!allResponded) {
+          return false; // Don't advance turn until all tax responses are in
         }
-
-        return allResolved;
       }
 
-      // 2) Bookie invest gating ONLY for the current turn's player (secondary)
-      const lastInvestIdx = [...newActions].reduceRight(
+      // 2) Lawsuit resolution gating
+      const currentTurnPlayer = activePlayers[gameRoom.current_phase.currentPlayerIndex || 0];
+      const currentTurnPlayerId = currentTurnPlayer?.id;
+
+      const lastLawsuitIdx = [...newActions].reduceRight(
         (pos, a, idx) =>
           pos !== -1
             ? pos
-            : (a.type === 'invest' && a.playerId === currentTurnPlayerId) ? idx : -1,
+            : (a.type === 'lawsuit' && a.playerId === currentTurnPlayerId) ? idx : -1,
         -1
       );
 
-      if (lastInvestIdx !== -1) {
-        const afterInvest = newActions.slice(lastInvestIdx + 1);
-        const investResolved =
-          afterInvest.some(
+      if (lastLawsuitIdx !== -1) {
+        const afterLawsuit = newActions.slice(lastLawsuitIdx + 1);
+        const lawsuitResolved =
+          afterLawsuit.some(
             (a) =>
               (a.type === 'call_bluff' &&
-                a.context === 'invest' &&
+                a.context === 'lawsuit' &&
                 typeof a.wasCorrect !== 'undefined') ||
-              a.type === 'ignore_invest'
+              a.type === 'ignore_lawsuit'
           );
 
-        // Hold investor's turn until invest bluff is resolved or ignored
-        if (!investResolved) {
-          return false;
+        if (!lawsuitResolved) {
+          return false; // Don't advance turn until lawsuit is resolved
         }
 
-        // If this action resolved the invest, end investor's turn
+        // End the filer’s turn once lawsuit is resolved
         if (
-          (action.type === 'call_bluff' && action.context === 'invest') ||
-          action.type === 'ignore_invest'
+          (action.type === 'call_bluff' && action.context === 'lawsuit') ||
+          action.type === 'ignore_lawsuit'
         ) {
           return true;
         }
       }
 
-      // 3) Correct bluff on Rebel steal cancels the steal and ends the thief's turn
-      if (action.type === 'call_bluff' && action.context === 'steal' && action.wasCorrect === true) {
-        return true;
+      // 3) Steal resolution gating
+      const lastSteal = [...newActions].reverse().find(a => a.type === 'steal');
+      if (lastSteal) {
+        const stealResponses = newActions.filter(a => 
+          a.type === 'accept_steal' || a.type === 'block_steal' || a.type === 'steal_confirm'
+        );
+        
+        const stealResponded = stealResponses.some(r => 
+          r.targetId === lastSteal.targetId || r.playerId === lastSteal.playerId
+        );
+        
+        if (!stealResponded) {
+          return false; // Don't advance turn until steal is resolved
+        }
       }
 
-      // 4) Normal advancement for other actions
-      return ![
-        'duel_card',
-        'block_tax',
-        'pay_tax',
-        'accept_steal',
-        'steal',
-        'tax',
-        'block_steal',
-        'ignore_blocks',
-        'ignore_block',
-        'call_bluff'
-      ].includes(action.type);
+      // 4) Investment resolution gating
+      const lastInvest = [...newActions].reverse().find(a => a.type === 'invest');
+      if (lastInvest) {
+        const investResponses = newActions.filter(a => 
+          a.type === 'ignore_invest' || a.type === 'call_bluff'
+        );
+        
+        const investResponded = investResponses.some(r => 
+          r.context === 'invest' && r.targetPlayerId === lastInvest.playerId
+        );
+        
+        if (!investResponded) {
+          return false; // Don't advance turn until investment is resolved
+        }
+      }
+
+       // 5) Insurance resolution gating (only for the current turn's player)
+       const lastInsuranceIdx = [...newActions].reduceRight(
+         (pos: number, a: any, idx: number) =>
+           pos !== -1
+             ? pos
+             : (a.type === 'insurance' && a.playerId === currentTurnPlayerId) ? idx : -1,
+         -1
+       );
+
+      if (lastInsuranceIdx !== -1) {
+        const afterInsurance = newActions.slice(lastInsuranceIdx + 1);
+        const insuranceResolved =
+          afterInsurance.some(
+            (a) =>
+              (a.type === 'call_bluff' &&
+                a.context === 'insurance' &&
+                typeof a.wasCorrect !== 'undefined') ||
+              a.type === 'ignore_insurance'
+          );
+
+        if (!insuranceResolved) {
+          return false; // Don't advance turn until insurance is resolved or ignored
+        }
+
+        if (
+          (action.type === 'call_bluff' && action.context === 'insurance') ||
+          action.type === 'ignore_insurance'
+        ) {
+          return true; // End the insurer's turn when insurance resolves
+        }
+      }
+
+      return true; // Default: advance turn
     };
 
-    // Progress turn only for primary actions; reactions should not advance turn.
-    // Don't advance turn for tax until all players have responded
+    // Update phase actions in database
+    if (newActions !== existingActions) {
+      await supabase
+        .from('game_rooms')
+        .update({
+          current_phase: {
+            ...gameRoom.current_phase,
+            actions: newActions
+          }
+        })
+        .eq('id', gameRoom.id);
+    }
+
+    // Advance turn if conditions are met
     if (shouldAdvanceTurn()) {
       const activePlayers = players.filter(p => p.is_active);
-      const nextPlayerIndex = (gameRoom.current_phase.currentPlayerIndex! + 1) % activePlayers.length;
-      const allPlayersActed = nextPlayerIndex === 0;
+      const currentIndex = gameRoom.current_phase.currentPlayerIndex || 0;
+      const nextIndex = (currentIndex + 1) % activePlayers.length;
 
-      if (allPlayersActed) {
-        let nextStatus = gameRoom.status;
-        let nextPhase = { ...gameRoom.current_phase, actions: newActions };
-
-        if (gameRoom.status === 'transaction_1') {
-          nextStatus = 'transaction_2';
-          nextPhase = { round: 2, phase: 'transaction', currentPlayerIndex: 0, actions: [] };
-        } else if (gameRoom.status === 'transaction_2') {
-          nextStatus = 'duel';
-          const duelists = activePlayers.map(p => p.id);
-          const schedule = generateDuelSchedule(duelists);
-          nextPhase = {
-            phase: 'duel',
-            duelists,
-            duel_schedule: schedule,
-            duel_round_index: 0,
-            duel_pairs: schedule[0],
-            pairs_resolved: [],
-            actions: [
-              {
-                type: 'duel_start',
-                pair: schedule[0],
-                roundIndex: 0
-              }
-            ]
-          } as any;
-        } else if (gameRoom.status === 'duel') {
-          nextStatus = 'duel';
-          nextPhase = { ...nextPhase };
-        }
-
-        await supabase
-          .from('game_rooms')
-          .update({
-            status: nextStatus,
-            current_phase: nextPhase
-          })
-          .eq('id', gameRoom.id);
-      } else {
-        await supabase
-          .from('game_rooms')
-          .update({
-            current_phase: {
-              ...gameRoom.current_phase,
-              currentPlayerIndex: nextPlayerIndex,
-              actions: newActions
-            }
-          })
-          .eq('id', gameRoom.id);
-      }
-    } else {
-      // Reaction actions: keep phase, just persist actions (if changed)
-      if (newActions !== existingActions) {
-        await supabase
-          .from('game_rooms')
-          .update({
-            current_phase: {
-              ...gameRoom.current_phase,
-              actions: newActions
-            }
-          })
-          .eq('id', gameRoom.id);
-      }
+      await supabase
+        .from('game_rooms')
+        .update({
+          current_phase: {
+            ...gameRoom.current_phase,
+            currentPlayerIndex: nextIndex,
+            actions: newActions
+          }
+        })
+        .eq('id', gameRoom.id);
     }
   };
 
-  // Auth actions (Google removed)
-  const handleEmailSignUp = async (email: string, password: string) => {
-    try {
-      // Validate input
-      if (!email || !password) {
-        alert('Please enter both email and password');
-        return;
-      }
-      
-      if (password.length < 6) {
-        alert('Password must be at least 6 characters long');
-        return;
-      }
+  const handleCardLoss = async (selectedCard: string) => {
+    if (!currentPlayer || !cardLossSelection) return;
 
-      const { error } = await supabase.auth.signUp({ 
-        email: email.trim().toLowerCase(), 
-        password 
+    const newCards = currentPlayer.cards.filter(card => card !== selectedCard);
+    await supabase
+      .from('players')
+      .update({ cards: newCards })
+      .eq('id', currentPlayer.id);
+
+    setCardLossSelection(null);
+  };
+
+  const handleCardSelection = async (selectedCards: string[]) => {
+    if (!currentPlayer || !cardSelection) return;
+
+    if (cardSelection.action === 'steal_after_bluff') {
+      // Process the steal with selected cards
+      await handleGameAction({
+        type: 'steal_confirm',
+        playerId: currentPlayer.id,
+        targetId: players.find(p => p.player_name === cardSelection.targetPlayer)?.id,
+        selectedCards: selectedCards
       });
-      
-      if (error) {
-        console.error('Sign up error:', error);
-        if (error.message.includes('rate limit') || error.message.includes('429')) {
-          alert('Too many sign-up attempts. Please wait a few minutes and try again.');
-        } else if (error.message.includes('already registered')) {
-          alert('An account with this email already exists. Try signing in instead.');
-        } else {
-          alert(`Sign up failed: ${error.message}`);
-        }
-      } else {
-        alert('Check your email for the confirmation link!');
-      }
-    } catch (err) {
-      console.error('Unexpected error during sign up:', err);
-      alert('An unexpected error occurred. Please try again.');
     }
-  };
 
-  const handleEmailSignIn = async (email: string, password: string) => {
-    try {
-      // Validate input
-      if (!email || !password) {
-        alert('Please enter both email and password');
-        return;
-      }
-
-      const { error } = await supabase.auth.signInWithPassword({ 
-        email: email.trim().toLowerCase(), 
-        password 
-      });
-      
-      if (error) {
-        console.error('Sign in error:', error);
-        if (error.message.includes('rate limit') || error.message.includes('429')) {
-          alert('Too many sign-in attempts. Please wait a few minutes and try again.');
-        } else if (error.message.includes('Invalid login credentials')) {
-          alert('Invalid email or password. Please check your credentials.');
-        } else if (error.message.includes('Email not confirmed')) {
-          alert('Please check your email and click the confirmation link before signing in.');
-        } else {
-          alert(`Sign in failed: ${error.message}`);
-        }
-      }
-    } catch (err) {
-      console.error('Unexpected error during sign in:', err);
-      alert('An unexpected error occurred. Please try again.');
-    }
-  };
-
-  const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    setAppState('lobby');
-    setGameRoom(null);
-    setPlayers([]);
-    setCurrentPlayer(null);
-    setCurrentPlayerId('');
-    setJoinError(''); // Clear any join errors
-  };
-
-  const showDialog = (dialog: {
-    type: 'lawsuit' | 'tax' | 'steal' | 'bribe' | 'invest' | 'insurance' | 'duel';
-    title: string;
-    message: string;
-    targetPlayer?: string;
-    amount?: number;
-  }) => {
-    setActiveDialog(dialog);
-    // Auto-hide dialog after 5 seconds
-    setTimeout(() => {
-      setActiveDialog(null);
-    }, 5000);
+    setCardSelection(null);
   };
 
   const closeDialog = () => {
@@ -1634,59 +1705,42 @@ function App() {
     setDuelResultDialog(null);
   };
 
-  const handleResendConfirmation = async (email: string) => {
-    try {
-      const { error } = await supabase.auth.resend({
-        type: 'signup',
-        email: email.trim().toLowerCase(),
-      });
-      
-      if (error) {
-        console.error('Resend confirmation error:', error);
-        alert(`Failed to resend confirmation: ${error.message}`);
-      } else {
-        alert('Confirmation email sent! Check your inbox.');
-      }
-    } catch (err) {
-      console.error('Unexpected error during resend:', err);
-      alert('An unexpected error occurred. Please try again.');
-    }
-  };
-
   if (appState === 'lobby') {
     return (
       <GameLobby
         onCreateGame={handleCreateGame}
         onJoinGame={handleJoinGame}
-        onClearJoinError={() => setJoinError('')}
+        joinError={joinError}
+        onClearJoinError={handleClearJoinError}
         onEmailSignUp={handleEmailSignUp}
         onEmailSignIn={handleEmailSignIn}
         onSignOut={handleSignOut}
         onResendConfirmation={handleResendConfirmation}
         authUser={authUser}
-        joinError={joinError}
       />
     );
   }
 
-  if (appState === 'waiting' && gameRoom) {
+  if (appState === 'waiting') {
+    if (!gameRoom || !currentPlayer) {
+      return <div className="p-6 text-white">Loading room...</div>;
+    }
     return (
       <WaitingRoom
         roomCode={gameRoom.code}
         players={players}
-        isHost={gameRoom.host_id === currentPlayerId}
+        isHost={currentPlayer.id === gameRoom.host_id}
         onStartGame={handleStartGame}
-        currentPlayerId={currentPlayerId}
+        currentPlayerId={currentPlayer.id}
       />
     );
   }
 
-  // Debug info
-  console.log('App render state:', { appState, gameRoom: !!gameRoom, currentPlayer: !!currentPlayer, playersCount: players.length });
-
-  if (appState === 'playing' && gameRoom && currentPlayer) {
-    return (
-      <>
+  return (
+    <div className="min-h-screen bg-gray-900 text-white">
+      {(!gameRoom || !currentPlayer) ? (
+        <div className="p-6">Loading game...</div>
+      ) : (
         <GameBoard
           room={gameRoom}
           players={players}
@@ -1697,141 +1751,7 @@ function App() {
           cardSelection={cardSelection}
           onCardSelectionChange={setCardSelection}
         />
-        
-        {/* Dialog Overlay */}
-        {activeDialog && (
-          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-            <div className="bg-slate-800 rounded-2xl shadow-2xl border-2 border-slate-600 max-w-md w-full p-6">
-              <div className="text-center">
-                <h2 className="text-2xl font-black text-white mb-4">
-                  {activeDialog.title}
-                </h2>
-                <p className="text-slate-300 mb-6 leading-relaxed">
-                  {activeDialog.message}
-                </p>
-                {activeDialog.amount && (
-                  <div className="text-emerald-400 font-bold text-xl mb-6">
-                    Amount: ${activeDialog.amount}
-                  </div>
-                )}
-                <button
-                  onClick={closeDialog}
-                  className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg transition-all"
-                >
-                  CONTINUE
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Bluff Result Dialog */}
-        {bluffResultDialog && (
-          <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
-            <div className="bg-slate-800 rounded-2xl p-6 max-w-md w-full border-2 border-slate-700 shadow-2xl">
-              <h3 className={`text-2xl font-bold mb-4 ${bluffResultDialog.wasCorrect ? 'text-green-500' : 'text-red-500'}`}>
-                {bluffResultDialog.wasCorrect ? 'BLUFF CALLED!' : 'BLUFF PROTECTED!'}
-              </h3>
-              
-              <div className="mb-6">
-                <p className="text-slate-300 mb-2">
-                  {bluffResultDialog.callerName} called {bluffResultDialog.blufferName}'s bluff
-                </p>
-                <p className={`font-bold text-lg ${bluffResultDialog.wasCorrect ? 'text-green-400' : 'text-red-400'}`}>
-                  {bluffResultDialog.wasCorrect ? 'The bluff was REAL!' : 'The bluff was FAKE!'}
-                </p>
-              </div>
-
-              <div className="bg-slate-700 rounded-lg p-4 mb-6">
-                <p className="text-white font-bold mb-2">Penalty:</p>
-                <p className="text-slate-300">
-                  {bluffResultDialog.loserName} lost {bluffResultDialog.lostMoney ? '$100' : 'a card'}
-                </p>
-              </div>
-
-              <button
-                onClick={closeBluffResultDialog}
-                className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg transition-all"
-              >
-                CONTINUE
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Duel Result Dialog */}
-        {duelResultDialog && (
-          <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
-            <div className="bg-slate-800 rounded-2xl p-6 max-w-md w-full border-2 border-slate-700 shadow-2xl">
-              <h3 className="text-2xl font-bold text-green-500 mb-4">
-                DUEL COMPLETE!
-              </h3>
-
-              {/* Winner / Loser cards */}
-              <div className="mb-6">
-                <div className="bg-slate-700 rounded-lg p-4 mb-4">
-                  <p className="text-white font-bold mb-2">Winner: {duelResultDialog.winnerName}</p>
-                  <p className="text-slate-300">Card: {duelResultDialog.winnerCard}</p>
-                </div>
-                <div className="bg-slate-700 rounded-lg p-4 mb-4">
-                  <p className="text-white font-bold mb-2">Loser: {duelResultDialog.loserName}</p>
-                  <p className="text-slate-300">Card: {duelResultDialog.loserCard}</p>
-                </div>
-
-                {/* Only show rewards if not a draw */}
-                {duelResultDialog.winnerName !== 'DRAW' && (
-                  <div className="bg-green-900/30 border border-green-500 rounded-lg p-4">
-                    <p className="text-green-400 font-bold mb-2">Winner Rewards:</p>
-                    <p className="text-white">+$100 (duel victory)</p>
-                    {duelResultDialog.investmentBonus > 0 && (
-                      <p className="text-green-300">+${duelResultDialog.investmentBonus} (investment doubled)</p>
-                    )}
-                  </div>
-                )}
-
-                {/* Draw message */}
-                {duelResultDialog.winnerName === 'DRAW' && (
-                  <div className="bg-slate-700 rounded-lg p-4">
-                    <p className="text-slate-300">It’s a draw. No rewards or payouts.</p>
-                  </div>
-                )}
-
-                {/* Loser penalties (only when applicable) */}
-                {duelResultDialog.loserLostInvestment > 0 && (
-                  <div className="bg-red-900/30 border border-red-500 rounded-lg p-4 mt-4">
-                    <p className="text-red-400 font-bold mb-2">Loser Penalties:</p>
-                    <p className="text-white">Lost ${duelResultDialog.loserLostInvestment} (investment)</p>
-                  </div>
-                )}
-              </div>
-
-              <button
-                onClick={closeDuelResultDialog}
-                className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg transition-all"
-              >
-                CONTINUE
-              </button>
-            </div>
-          </div>
-        )}
-      </>
-    );
-  }
-
-  // Debug fallback to show current state
-  return (
-    <div className="min-h-screen bg-slate-900 flex items-center justify-center">
-      <div className="text-center">
-        <h1 className="text-2xl font-bold text-white mb-4">Debug State</h1>
-        <div className="text-slate-400 space-y-2">
-          <p>App State: {appState}</p>
-          <p>Game Room: {gameRoom ? 'Loaded' : 'Missing'}</p>
-          <p>Current Player: {currentPlayer ? 'Loaded' : 'Missing'}</p>
-          <p>Players Count: {players.length}</p>
-          {currentPlayer && <p>Player Index: {currentPlayer.player_index}</p>}
-          {gameRoom && <p>Room Status: {gameRoom.status}</p>}
-        </div>
-      </div>
+      )}
     </div>
   );
 }

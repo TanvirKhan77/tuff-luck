@@ -180,9 +180,23 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
           a.playerId !== currentPlayer.id &&
           !phaseActions.some(
             (r) =>
-              r.type === 'call_bluff' &&
-              r.context === 'insurance' &&
-              r.targetPlayerId === a.playerId
+              (r.type === 'call_bluff' &&
+                r.context === 'insurance' &&
+                r.targetPlayerId === a.playerId) ||
+              r.type === 'ignore_insurance'
+          )
+        );
+      }
+
+      if (a.type === 'lawsuit') {
+        return (
+          a.targetId === currentPlayer.id &&
+          !phaseActions.some(
+            (r) =>
+              (r.type === 'call_bluff' &&
+                r.context === 'lawsuit' &&
+                r.targetPlayerId === a.playerId) ||
+              r.type === 'ignore_lawsuit'
           )
         );
       }
@@ -236,6 +250,27 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   // Only consider tax blocks; steal no longer supports block UI
   const pendingBlocks = [...pendingTaxBlocks];
   const canCallBluff = currentPhase !== 'duel' && (!!callBluffContextAction || pendingBlocks.length > 0);
+
+  // Auto-minimize insurance bluff window after 5 seconds if nobody responds
+  useEffect(() => {
+    if (!callBluffContextAction || callBluffContextAction.type !== 'insurance') return;
+
+    const timer = setTimeout(() => {
+      const resolved = phaseActions.some(
+        (a) =>
+          (a.type === 'call_bluff' && a.context === 'insurance' && typeof a.wasCorrect !== 'undefined') ||
+          a.type === 'ignore_insurance'
+      );
+      if (!resolved) {
+        onAction({
+          type: 'ignore_insurance',
+          playerId: currentPlayer.id
+        });
+      }
+    }, 5000);
+
+    return () => clearTimeout(timer);
+  }, [callBluffContextAction, phaseActions, currentPlayer.id, onAction]);
 
   // Check if we need to show card selection after steal resolution
   useEffect(() => {
@@ -494,6 +529,25 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
     if (!target) return;
     onAction({
       type: 'ignore_invest',
+      playerId: currentPlayer.id
+    });
+  };
+
+  const handleIgnoreInsurance = () => {
+    const target = callBluffContextAction;
+    if (!target) return;
+    onAction({
+      type: 'ignore_insurance',
+      playerId: currentPlayer.id
+    });
+  };
+
+  const handleIgnoreLawsuit = () => {
+    const target = callBluffContextAction;
+    if (!target) return;
+
+    onAction({
+      type: 'ignore_lawsuit',
       playerId: currentPlayer.id
     });
   };
@@ -870,7 +924,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
               }
             </p>
             <p className="text-slate-400 text-sm">
-              {callBluffContextAction.type === 'steal' || callBluffContextAction.type === 'invest' || callBluffContextAction.type === 'insurance'
+              {callBluffContextAction.type === 'steal' || callBluffContextAction.type === 'invest' || callBluffContextAction.type === 'insurance' || callBluffContextAction.type === 'lawsuit'
                 ? "Do you want to call their bluff?"
                 : "Choose your response:"
               }
@@ -963,7 +1017,22 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
               </div>
             </div>
             
-            {callBluffContextAction && callBluffContextAction.type === 'steal' ? (
+            {callBluffContextAction && callBluffContextAction.type === 'lawsuit' ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <button
+                  onClick={() => setShowBluffModal(true)}
+                  className="py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
+                >
+                  CALL BLUFF
+                </button>
+                <button
+                  onClick={handleIgnoreLawsuit}
+                  className="py-3 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold rounded-lg transition-all"
+                >
+                  ACCEPT LAWSUIT
+                </button>
+              </div>
+            ) : callBluffContextAction && callBluffContextAction.type === 'steal' ? (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <button
                   onClick={() => setShowBluffModal(true)}
@@ -1021,6 +1090,12 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                   className="py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
                 >
                   CALL BLUFF
+                </button>
+                <button
+                  onClick={handleIgnoreInsurance}
+                  className="py-3 bg-gradient-to-r from-slate-600 to-slate-700 hover:from-slate-500 hover:to-slate-600 text-white font-bold rounded-lg transition-all"
+                >
+                  IGNORE
                 </button>
               </div>
             ) : null}

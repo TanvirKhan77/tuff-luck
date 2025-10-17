@@ -14,8 +14,6 @@ if (!supabaseUrl || !supabaseAnonKey) {
   console.error('VITE_SUPABASE_ANON_KEY=your_supabase_anon_key');
 }
 
-export const SUPABASE_ENV_READY = !!supabaseUrl && !!supabaseAnonKey;
-
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 export type CardType = 'K' | 'Q' | 'J' | 'A' | '7' | '4';
@@ -67,7 +65,6 @@ export interface GameRoom {
     pairs_resolved?: string[][];      // resolved pairs this round
     tiebreaker?: boolean;             // when true, duel is a tie-breaker among top players
     tie_group?: string[];             // ids in current tie group
-    winner?: string;                  // winner player ID when game is finished
   };
   pot: number;
   created_at: string;

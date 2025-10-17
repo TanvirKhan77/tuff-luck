@@ -1759,6 +1759,57 @@ function App() {
           }
         })
         .eq('id', gameRoom.id);
+
+      // NEW: Progress transaction rounds and start duel after round 2
+      if (nextIndex === 0) {
+        if (gameRoom.status === 'transaction_1') {
+          // Move to transaction round 2
+          await supabase
+            .from('game_rooms')
+            .update({
+              status: 'transaction_2',
+              current_phase: {
+                ...gameRoom.current_phase,
+                round: 2,
+                phase: 'transaction',
+                currentPlayerIndex: 0,
+                actions: [] // reset prompts for the new round
+              }
+            })
+            .eq('id', gameRoom.id);
+        } else if (gameRoom.status === 'transaction_2') {
+          // Start duel phase
+          const activeIds = activePlayers.map(p => p.id);
+          const schedule =
+            gameRoom.current_phase.duel_schedule && gameRoom.current_phase.duel_schedule.length > 0
+              ? gameRoom.current_phase.duel_schedule
+              : generateDuelSchedule(activeIds);
+
+          const roundIndex = gameRoom.current_phase.duel_round_index ?? 0;
+          const pairs = schedule[roundIndex] || [];
+
+          await supabase
+            .from('game_rooms')
+            .update({
+              status: 'duel',
+              current_phase: {
+                phase: 'duel',
+                duel_schedule: schedule,
+                duel_round_index: roundIndex,
+                duel_pairs: pairs,
+                pairs_resolved: [],
+                actions: [
+                  {
+                    type: 'duel_start',
+                    pair: pairs,
+                    roundIndex
+                  }
+                ]
+              }
+            })
+            .eq('id', gameRoom.id);
+        }
+      }
     }
   };
 

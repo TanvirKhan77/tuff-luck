@@ -134,7 +134,19 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
       if (currentPhase === 'duel') return false;
 
       if (a.type === 'tax') {
-        return a.playerId !== currentPlayer.id;
+        // Show Shark tax response only to taxed players who haven't responded to THIS tax yet
+        const idx = phaseActions.findIndex((x) => x === a);
+        const afterTax = idx !== -1 ? phaseActions.slice(idx + 1) : [];
+        const hasRespondedToThisTax = afterTax.some(
+          (r) =>
+            ((r.type === 'block_tax' || r.type === 'pay_tax') && r.playerId === currentPlayer.id) ||
+            (r.type === 'call_bluff' &&
+              r.playerId === currentPlayer.id &&
+              (r.context === 'tax' || r.context === 'block_tax'))
+        );
+        const myCharge = (a.charges?.[currentPlayer.id] || 0) > 0;
+
+        return a.playerId !== currentPlayer.id && myCharge && !hasRespondedToThisTax;
       }
 
       if (a.type === 'block_tax') {
@@ -257,7 +269,16 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
 
   // Only consider tax blocks; steal no longer supports block UI
   const pendingBlocks = [...pendingTaxBlocks];
-  const canCallBluff = currentPhase !== 'duel' && (!!callBluffContextAction || pendingBlocks.length > 0);
+  const taxedByLatest =
+    !!lastTaxAction &&
+    lastTaxAction.playerId !== currentPlayer.id &&
+    (lastTaxAction.charges?.[currentPlayer.id] || 0) > 0;
+  // Only gate if the current player hasn’t yet responded to that specific tax
+  const canCallBluff =
+    currentPhase !== 'duel' &&
+    (!!callBluffContextAction ||
+      pendingBlocks.length > 0 ||
+      (taxedByLatest && !hasRespondedToLastTax));
 
   // Auto-minimize insurance bluff window after 5 seconds if nobody responds
   useEffect(() => {
@@ -579,10 +600,14 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
     const target = callBluffContextAction;
     if (!target) return;
 
+    const available = getAvailableMoney(currentPlayer);
+    const payableAmount = Math.min(25, Math.max(0, available));
+
     onAction({
       type: 'pay_tax',
       playerId: currentPlayer.id,
-      taxerId: target.playerId
+      taxerId: target.playerId,
+      amount: payableAmount
     });
   };
 
@@ -1120,13 +1145,13 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
                   IGNORE
                 </button>
               </div>
-            ) : callBluffContextAction && callBluffContextAction.type === 'tax' && pendingBlocks.length === 0 && !pendingTaxBlocks.length && !pendingStealBlocks.length ? (
+            ) : callBluffContextAction && callBluffContextAction.type === 'tax' ? (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <button
                   onClick={() => handleBlockTax()}
                   className="py-3 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-500 hover:to-blue-600 text-white font-bold rounded-lg transition-all"
                 >
-                  BLOCK TAX
+                  BLOCK SHARK
                 </button>
                 <button
                   onClick={() => handlePayTax()}
@@ -1177,7 +1202,44 @@ const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
                   IGNORE
                 </button>
               </div>
-            ) : null}
+            ) : (() => {
+              // Show a minimized note if this player already responded to the latest tax
+              const taxedByLatest =
+                !!lastTaxAction &&
+                lastTaxAction.playerId !== currentPlayer.id &&
+                (lastTaxAction.charges?.[currentPlayer.id] || 0) > 0;
+
+              const myResponse =
+                lastTaxIndex !== -1
+                  ? phaseActions.slice(lastTaxIndex + 1).find(
+                      (a) =>
+                        a.playerId === currentPlayer.id &&
+                        (a.type === 'block_tax' ||
+                          a.type === 'pay_tax' ||
+                          (a.type === 'call_bluff' && (a.context === 'tax' || a.context === 'block_tax')))
+                    )
+                  : null;
+
+              if (taxedByLatest && myResponse) {
+                const label =
+                  myResponse.type === 'block_tax'
+                    ? 'You blocked the tax.'
+                    : myResponse.type === 'pay_tax'
+                    ? `You paid $${myResponse.amount ?? 25}.`
+                    : myResponse.type === 'call_bluff' && myResponse.context === 'tax'
+                    ? 'You called the attacker’s bluff.'
+                    : myResponse.type === 'call_bluff' && myResponse.context === 'block_tax'
+                    ? 'You called the blocker’s bluff.'
+                    : 'Response recorded.';
+
+                return (
+                  <div className="text-slate-400 text-xs text-center">
+                    {label}
+                  </div>
+                );
+              }
+              return null;
+            })()}
           </div>
         )}
 

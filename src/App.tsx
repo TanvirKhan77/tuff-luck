@@ -227,6 +227,14 @@ function App() {
     }
   };
 
+  // Rehydrate currentPlayer whenever players or currentPlayerId changes
+  useEffect(() => {
+    if (!currentPlayer && currentPlayerId && players.length) {
+      const me = players.find(p => p.id === currentPlayerId);
+      if (me) setCurrentPlayer(me);
+    }
+  }, [players, currentPlayerId, currentPlayer]);
+
   const handleCreateGame = async (playerName: string) => {
     const roomCode = generateRoomCode();
     const tempPlayerId = crypto.randomUUID();
@@ -391,6 +399,11 @@ function App() {
 
       setCurrentPlayerId(newPlayerId);
       setGameRoom(room);
+
+      // Immediately reflect the join locally to avoid blank screen
+      setPlayers([...(existingPlayers || []), player]);
+      setCurrentPlayer(player);
+
       setAppState('waiting');
       await loadPlayers(room.id);
     } catch (error) {
@@ -1507,35 +1520,80 @@ function App() {
       }
 
       const activePlayers = players.filter(p => p.is_active);
+      const currentTurnPlayer = activePlayers[gameRoom.current_phase.currentPlayerIndex || 0];
+      const currentTurnPlayerId = currentTurnPlayer?.id;
 
-      // 1) Shark tax resolution gating (primary)
-      const lastTax = [...newActions].reverse().find(a => a.type === 'tax');
-      if (lastTax) {
+      // Hold attacker’s turn inside Shark tax collection until resolved or canceled
+      const lastTaxIdx = [...newActions].reduceRight(
+        (pos, a, idx) =>
+          pos !== -1
+            ? pos
+            : (a.type === 'tax' && a.playerId === currentTurnPlayerId) ? idx : -1,
+        -1
+      );
 
-        // Only consider positive charges (players you can actually collect from)
+      if (lastTaxIdx !== -1) {
+        const lastTax = newActions[lastTaxIdx];
+        const afterTax = newActions.slice(lastTaxIdx + 1);
+
+        // End turn immediately on correct bluff that cancels the tax
+        const taxCancelled = afterTax.some(
+          (a) =>
+            a.type === 'call_bluff' &&
+            a.context === 'tax' &&
+            a.taxerId === lastTax.playerId &&
+            a.wasCorrect === true &&
+            a.taxCancelled === true
+        );
+        if (taxCancelled) {
+          return true;
+        }
+
+        // Require each charged player with positive available tax to respond
         const taxedPlayers = Object.entries(lastTax.charges || {})
           .filter(([_, amount]) => (amount as number) > 0)
-          .map(([playerId, _]) => playerId);
+          .map(([playerId]) => playerId);
 
-        // Check if all taxed players have responded
-        const taxResponses = newActions.filter(a => 
-          a.type === 'pay_tax' || a.type === 'block_tax' || a.type === 'call_bluff'
+        // Count only responses after this tax
+        const taxResponses = afterTax.filter(
+          (a) =>
+            a.type === 'pay_tax' ||
+            a.type === 'block_tax' ||
+            (a.type === 'call_bluff' && (a.context === 'tax' || a.context === 'block_tax'))
         );
-        
-        const respondedPlayers = taxResponses.map(r => r.playerId);
-        const allResponded = taxedPlayers.every(playerId => respondedPlayers.includes(playerId));
-        
+        const respondedPlayers = taxResponses.map((r) => r.playerId);
+
+        // NEW: Hold the turn until attacker resolves each block (CALL BLUFF or IGNORE)
+        const pendingTaxBlocks = afterTax.filter(
+          (a: any) => a.type === 'block_tax' && (a.taxerId ?? lastTax.playerId) === lastTax.playerId
+        );
+
+        const unresolvedBlocks = pendingTaxBlocks.filter((block: any) =>
+          !afterTax.some((r: any) =>
+            (r.type === 'call_bluff' &&
+             r.context === 'block_tax' &&
+             r.targetPlayerId === block.playerId &&
+             (r.taxerId ?? lastTax.playerId) === lastTax.playerId) ||
+            (r.type === 'ignore_block' &&
+             r.context === 'block_tax' &&
+             r.targetPlayerId === block.playerId &&
+             (r.taxerId ?? lastTax.playerId) === lastTax.playerId)
+          )
+        );
+
+        if (unresolvedBlocks.length > 0) {
+          return false; // Stay in Shark tax collection phase until block is called or ignored
+        }
+
+        const allResponded = taxedPlayers.every((id) => respondedPlayers.includes(id));
         if (!allResponded) {
-          return false; // Don't advance turn until all tax responses are in
+          return false; // Stay in Shark tax collection phase
         }
       }
 
       // 2) Lawsuit resolution gating
-      const currentTurnPlayer = activePlayers[gameRoom.current_phase.currentPlayerIndex || 0];
-      const currentTurnPlayerId = currentTurnPlayer?.id;
-
       const lastLawsuitIdx = [...newActions].reduceRight(
-        (pos, a, idx) =>
+        (pos: number, a: any, idx: number) =>
           pos !== -1
             ? pos
             : (a.type === 'lawsuit' && a.playerId === currentTurnPlayerId) ? idx : -1,
@@ -1546,7 +1604,7 @@ function App() {
         const afterLawsuit = newActions.slice(lastLawsuitIdx + 1);
         const lawsuitResolved =
           afterLawsuit.some(
-            (a) =>
+            (a: any) =>
               (a.type === 'call_bluff' &&
                 a.context === 'lawsuit' &&
                 typeof a.wasCorrect !== 'undefined') ||
@@ -1567,13 +1625,13 @@ function App() {
       }
 
       // 3) Steal resolution gating
-      const lastSteal = [...newActions].reverse().find(a => a.type === 'steal');
+      const lastSteal = [...newActions].reverse().find((a: any) => a.type === 'steal');
       if (lastSteal) {
-        const stealResponses = newActions.filter(a => 
+        const stealResponses = newActions.filter((a: any) =>
           a.type === 'accept_steal' || a.type === 'block_steal' || a.type === 'steal_confirm'
         );
         
-        const stealResponded = stealResponses.some(r => 
+        const stealResponded = stealResponses.some((r: any) =>
           r.targetId === lastSteal.targetId || r.playerId === lastSteal.playerId
         );
         
@@ -1595,7 +1653,7 @@ function App() {
         const afterInvest = newActions.slice(lastInvestIdx + 1);
         const investResolved =
           afterInvest.some(
-            (a) =>
+            (a: any) =>
               (a.type === 'call_bluff' &&
                 a.context === 'invest' &&
                 typeof a.wasCorrect !== 'undefined') ||
@@ -1614,20 +1672,20 @@ function App() {
         }
       }
 
-       // 5) Insurance resolution gating (only for the current turn's player)
-       const lastInsuranceIdx = [...newActions].reduceRight(
-         (pos: number, a: any, idx: number) =>
-           pos !== -1
-             ? pos
-             : (a.type === 'insurance' && a.playerId === currentTurnPlayerId) ? idx : -1,
-         -1
-       );
+      // 5) Insurance resolution gating (only for the current turn's player)
+      const lastInsuranceIdx = [...newActions].reduceRight(
+        (pos: number, a: any, idx: number) =>
+          pos !== -1
+            ? pos
+            : (a.type === 'insurance' && a.playerId === currentTurnPlayerId) ? idx : -1,
+        -1
+      );
 
       if (lastInsuranceIdx !== -1) {
         const afterInsurance = newActions.slice(lastInsuranceIdx + 1);
         const insuranceResolved =
           afterInsurance.some(
-            (a) =>
+            (a: any) =>
               (a.type === 'call_bluff' &&
                 a.context === 'insurance' &&
                 typeof a.wasCorrect !== 'undefined') ||

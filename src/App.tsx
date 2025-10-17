@@ -1474,56 +1474,48 @@ function App() {
             })
             .eq('id', gameRoom.id);
 
-          // If all pairs resolved for this round, advance cycle
+          // If all pairs resolved for this round, advance duel rounds consecutively
           const allResolved = resolved.length >= duelPairs.length;
           if (allResolved) {
             const roundIndex = phase.duel_round_index || 0;
             const schedule = phase.duel_schedule || [];
             const nextRoundIndex = roundIndex + 1;
 
-            // Determine next status: either next transaction cycle or end/tie-breaker
-            let nextStatus: 'transaction_1' | 'duel' | 'finished' = 'transaction_1';
-            let nextPhase: any = { round: 1, phase: 'transaction', currentPlayerIndex: 0, actions: [] };
-
             if (nextRoundIndex < schedule.length) {
-              // More duel rounds remain → go back to transactions
-              nextPhase.duel_round_index = nextRoundIndex;
-              nextPhase.duel_schedule = schedule;
+              // Stay in duel phase and move to next duel round
+              const nextPairs = schedule[nextRoundIndex] || [];
+              await supabase
+                .from('game_rooms')
+                .update({
+                  status: 'duel',
+                  current_phase: {
+                    ...phase,
+                    duel_round_index: nextRoundIndex,
+                    duel_schedule: schedule,
+                    duel_pairs: nextPairs,
+                    pairs_resolved: [],
+                    actions: [
+                      ...newActions,
+                      { type: 'duel_start', pair: nextPairs, roundIndex: nextRoundIndex }
+                    ]
+                  }
+                })
+                .eq('id', gameRoom.id);
             } else {
-              // Completed all duel rounds; check tie-breaker
+              // All duel rounds completed → finish the game
               const topMoney = Math.max(...players.map(p => p.money));
-              const tieGroup = players.filter(p => p.money === topMoney).map(p => p.id);
-
-              if (tieGroup.length > 1 && tieGroup.length <= 3) {
-                const tieSchedule = generateDuelSchedule(tieGroup);
-                nextStatus = 'duel';
-                nextPhase = {
-                  phase: 'duel',
-                  tiebreaker: true,
-                  tie_group: tieGroup,
-                  duel_schedule: tieSchedule,
-                  duel_round_index: 0,
-                  duel_pairs: tieSchedule[0],
-                  pairs_resolved: [],
-                  actions: [
-                    {
-                      type: 'duel_start',
-                      pair: tieSchedule[0],
-                      roundIndex: 0
-                    }
-                  ]
-                };
-              } else {
-                // Winner by highest amount
-                nextStatus = 'finished';
-                nextPhase = { ...phase, winner: players.find(p => p.money === topMoney)?.id, actions: newActions };
-              }
+              await supabase
+                .from('game_rooms')
+                .update({
+                  status: 'finished',
+                  current_phase: { 
+                    ...phase,
+                    winner: players.find(p => p.money === topMoney)?.id,
+                    actions: newActions
+                  }
+                })
+                .eq('id', gameRoom.id);
             }
-
-            await supabase
-              .from('game_rooms')
-              .update({ status: nextStatus, current_phase: nextPhase })
-              .eq('id', gameRoom.id);
           }
         }
 

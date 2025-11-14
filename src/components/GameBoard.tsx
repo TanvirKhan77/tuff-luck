@@ -168,13 +168,13 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
       if (a.type === 'steal') {
         // Only the targeted player should see the banner, and only until this steal is resolved
         if (a.targetId !== currentPlayer.id) return false;
-
+      
         const idx = phaseActions.findIndex((x) => x === a);
         const afterSteal = idx !== -1 ? phaseActions.slice(idx + 1) : [];
-
+      
         const resolved = afterSteal.some(
           (r) =>
-            // Bluff on steal has a recorded outcome
+            // Bluff on steal has a recorded outcome (whether correct or not)
             (r.type === 'call_bluff' &&
               r.context === 'steal' &&
               r.targetPlayerId === a.playerId &&
@@ -184,7 +184,7 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
             // Thief confirmed selection for this target
             (r.type === 'steal_confirm' && r.targetId === a.targetId)
         );
-
+      
         return !resolved;
       }
 
@@ -319,42 +319,63 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
   // Runs only on the investor’s client to avoid duplicate ignore actions.
   useEffect(() => {
     const phaseActions = room.current_phase?.actions || [];
-
-    // Find the last invest action in this phase
-    let lastInvestIdx = -1;
-    for (let i = phaseActions.length - 1; i >= 0; i--) {
-      if (phaseActions[i].type === 'invest') {
-        lastInvestIdx = i;
-        break;
+    const lastAction = phaseActions[phaseActions.length - 1];
+    
+    // Only process if we haven't already processed this action
+    if (!lastAction || lastAction.id === lastProcessedActionId) return;
+  
+    // Case 1: Bluff called on steal and thief was WRONG - thief gets to pick from combined hands
+    if (lastAction.type === 'call_bluff' && lastAction.context === 'steal' && lastAction.wasCorrect === false) {
+      const stealAction = phaseActions.find(action => 
+        action.type === 'steal' &&
+        action.playerId === lastAction.targetPlayerId
+      );
+  
+      if (stealAction && currentPlayer.id === lastAction.targetPlayerId) {
+        const target = players.find(p => p.id === stealAction.targetId);
+        if (target) {
+          setLastProcessedActionId(lastAction.id);
+          setStealTargetPlayer(stealAction.targetId);
+          setStealClaimedCard('7');
+          const allCards = [...currentPlayer.cards, ...target.cards];
+          setAvailableCards(allCards);
+          setSelectedCardIndices([]);
+          setShowCardSelection(true);
+        }
       }
     }
-
-    if (lastInvestIdx === -1) return;
-
-    const lastInvest = phaseActions[lastInvestIdx];
-
-    // Only the investor’s client should run the timer
-    if (lastInvest.playerId !== currentPlayer.id) return;
-
-    // Check if the invest has been resolved after it (call bluff or ignore)
-    const afterInvest = phaseActions.slice(lastInvestIdx + 1);
-    const investResolved = afterInvest.some(
-      (a) =>
-        (a.type === 'call_bluff' && a.context === 'invest' && typeof a.wasCorrect !== 'undefined') ||
-        a.type === 'ignore_invest'
-    );
-
-    if (investResolved) return;
-
-    const timer = setTimeout(() => {
-      onAction({
-        type: 'ignore_invest',
-        playerId: currentPlayer.id
-      });
-    }, 5000);
-
-    return () => clearTimeout(timer);
-  }, [room.current_phase?.actions, currentPlayer.id, onAction]);
+    
+    // Case 2: Bluff called on steal and thief was CORRECT - steal fails, no card selection
+    else if (lastAction.type === 'call_bluff' && lastAction.context === 'steal' && lastAction.wasCorrect === true) {
+      // If the bluff call was correct, the steal fails and we just mark the action as processed
+      // No card selection modal should be shown
+      setLastProcessedActionId(lastAction.id);
+      // Reset any pending steal states
+      setStealTargetPlayer(null);
+      setStealClaimedCard(null);
+      setShowCardSelection(false);
+    }
+    
+    // Case 3: Target accepted the steal - thief gets to pick from combined hands
+    else if (lastAction.type === 'accept_steal' && lastAction.thiefId === currentPlayer.id) {
+      const stealAction = [...phaseActions].reverse().find(
+        (a) => a.type === 'steal' && a.playerId === lastAction.thiefId
+      );
+  
+      if (stealAction) {
+        const target = players.find(p => p.id === stealAction.targetId);
+        if (target) {
+          setLastProcessedActionId(lastAction.id);
+          setStealTargetPlayer(stealAction.targetId);
+          setStealClaimedCard('7');
+          const allCards = [...currentPlayer.cards, ...target.cards];
+          setAvailableCards(allCards);
+          setSelectedCardIndices([]);
+          setShowCardSelection(true);
+        }
+      }
+    }
+  }, [room.current_phase?.actions, currentPlayer.id, currentPlayer.cards, players, lastProcessedActionId]);
 
   // Auto-minimize Bookie bluff controls for non-investors after 5 seconds
   // Resets whenever a new invest appears or the invest resolves
@@ -406,31 +427,31 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
   }, [room.current_phase?.actions, currentPlayer.cards, players]);
 
   // Show card selection when target accepts the steal
-  useEffect(() => {
-    const phaseActions = room.current_phase?.actions || [];
-    const lastActionLocal = phaseActions[phaseActions.length - 1];
+  // useEffect(() => {
+  //   const phaseActions = room.current_phase?.actions || [];
+  //   const lastActionLocal = phaseActions[phaseActions.length - 1];
 
-    if (lastActionLocal && lastActionLocal.type === 'accept_steal' && lastActionLocal.thiefId === currentPlayer.id) {
-      // Find the corresponding steal action by this thief
-      const stealAction = [...phaseActions].reverse().find(
-        (a) => a.type === 'steal' && a.playerId === lastActionLocal.thiefId
-      );
+  //   if (lastActionLocal && lastActionLocal.type === 'accept_steal' && lastActionLocal.thiefId === currentPlayer.id) {
+  //     // Find the corresponding steal action by this thief
+  //     const stealAction = [...phaseActions].reverse().find(
+  //       (a) => a.type === 'steal' && a.playerId === lastActionLocal.thiefId
+  //     );
 
-      if (stealAction) {
-        const target = players.find(p => p.id === stealAction.targetId);
-        if (target) {
-          setStealTargetPlayer(stealAction.targetId);
-          setStealClaimedCard('7');
+  //     if (stealAction) {
+  //       const target = players.find(p => p.id === stealAction.targetId);
+  //       if (target) {
+  //         setStealTargetPlayer(stealAction.targetId);
+  //         setStealClaimedCard('7');
 
-          // Combine thief + target hands; thief chooses 2 to keep
-          const allCards = [...currentPlayer.cards, ...target.cards];
-          setAvailableCards(allCards);
-          setSelectedCardIndices([]);
-          setShowCardSelection(true);
-        }
-      }
-    }
-  }, [room.current_phase?.actions, currentPlayer.id, currentPlayer.cards, players]);
+  //         // Combine thief + target hands; thief chooses 2 to keep
+  //         const allCards = [...currentPlayer.cards, ...target.cards];
+  //         setAvailableCards(allCards);
+  //         setSelectedCardIndices([]);
+  //         setShowCardSelection(true);
+  //       }
+  //     }
+  //   }
+  // }, [room.current_phase?.actions, currentPlayer.id, currentPlayer.cards, players]);
 
   const handleClaimCard = (card: CardType) => {
     if (!isMyTurn || currentPhase === 'duel') return;
@@ -671,6 +692,11 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
           ? target.playerId
           : undefined
     });
+
+    // If calling bluff on a steal, minimize the window immediately
+    if (target.type === 'steal') {
+      setStealBluffMinimized(true);
+    }
 
     setShowBluffModal(false);
     setPendingAction(null);

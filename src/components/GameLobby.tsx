@@ -102,7 +102,7 @@ export default function GameLobby({ onCreateGame, onJoinGame, joinError, onClear
         </div>
 
         {/* Auth section */}
-        <div className="bg-slate-800 rounded-2xl shadow-2xl p-6 border border-slate-700 mb-6 space-y-3">
+        {/* <div className="bg-slate-800 rounded-2xl shadow-2xl p-6 border border-slate-700 mb-6 space-y-3">
           {authUser ? (
             <div className="flex items-center justify-between">
               <div className="text-sm">
@@ -168,7 +168,7 @@ export default function GameLobby({ onCreateGame, onJoinGame, joinError, onClear
               </div>
             </>
           )}
-        </div>
+        </div> */}
 
           <div className="bg-slate-800 rounded-2xl shadow-2xl p-8 border border-slate-700">
             <div className="mb-6">

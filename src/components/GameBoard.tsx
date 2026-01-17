@@ -30,7 +30,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   const [targetPlayer, setTargetPlayer] = useState<string | null>(null);
   const [showActionModal, setShowActionModal] = useState(false);
   const [showBluffModal, setShowBluffModal] = useState(false);
-  const [investAmount, setInvestAmount] = useState<number>(0);
+  const [investAmount, setInvestAmount] = useState<number>(100);
   const [investTarget, setInvestTarget] = useState<string | null>(null);
   const [insuranceAmount, setInsuranceAmount] = useState<number>(0);
   const [pendingAction, setPendingAction] = useState<any>(null);
@@ -584,8 +584,8 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
         break;
 
       case 'invest':
-        if (claimedCard === 'J' && investAmount > 0 && investTarget) {
-          action.amount = investAmount;
+        if (claimedCard === 'J' && investTarget) {
+          action.amount = 100;
           action.targetId = investTarget;
           onAction(action);
         }
@@ -852,21 +852,16 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                     </button>
                   ))}
                 </div>
-                <input
-                  type="number"
-                  placeholder="Investment amount"
-                  value={investAmount || ''}
-                  onChange={(e) => setInvestAmount(parseInt(e.target.value) || 0)}
-                  max={getAvailableMoney(currentPlayer)}
-                  className="w-full px-4 py-2 bg-slate-900 border-2 border-slate-700 rounded-lg text-white"
-                />
-                {investTarget && investAmount > 0 && investAmount <= getAvailableMoney(currentPlayer) && (
+                {investTarget && getAvailableMoney(currentPlayer) >= 100 && (
                   <button
                     onClick={() => handleAction('invest')}
                     className="w-full py-3 bg-gradient-to-r from-green-600 to-green-700 hover:from-green-500 hover:to-green-600 text-white font-bold rounded-lg transition-all"
                   >
-                    INVEST ${investAmount}
+                    INVEST $100
                   </button>
+                )}
+                {getAvailableMoney(currentPlayer) < 100 && (
+                  <p className="text-red-400 text-sm text-center">Need $100 to invest!</p>
                 )}
               </>
             )}

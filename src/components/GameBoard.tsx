@@ -49,7 +49,7 @@ const [cardLossContext, setCardLossContext] = useState<{
   reason: string;
   callerName: string;
 } | null>(null);
-const [investBluffMinimized, setInvestBluffMinimized] = useState(false);
+
 const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
 
   // Room code copy state and handler MUST be inside the component
@@ -294,22 +294,22 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
       pendingBlocks.length > 0 ||
       (taxedByLatest && !hasRespondedToLastTax));
 
-  // Auto-minimize insurance bluff window after 5 seconds if nobody responds
+  // Auto-resolve insurance bluff after 5 seconds if nobody responds
   useEffect(() => {
     if (!callBluffContextAction || callBluffContextAction.type !== 'insurance') return;
 
+    const resolved = phaseActions.some(
+      (a) =>
+        (a.type === 'call_bluff' && a.context === 'insurance' && typeof a.wasCorrect !== 'undefined') ||
+        a.type === 'ignore_insurance'
+    );
+    if (resolved) return;
+
     const timer = setTimeout(() => {
-      const resolved = phaseActions.some(
-        (a) =>
-          (a.type === 'call_bluff' && a.context === 'insurance' && typeof a.wasCorrect !== 'undefined') ||
-          a.type === 'ignore_insurance'
-      );
-      if (!resolved) {
-        onAction({
-          type: 'ignore_insurance',
-          playerId: currentPlayer.id
-        });
-      }
+      onAction({
+        type: 'ignore_insurance',
+        playerId: currentPlayer.id
+      });
     }, 5000);
 
     return () => clearTimeout(timer);
@@ -377,15 +377,11 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
     }
   }, [room.current_phase?.actions, currentPlayer.id, currentPlayer.cards, players, lastProcessedActionId]);
 
-  // Auto-minimize Bookie bluff controls for non-investors after 5 seconds
-  // Resets whenever a new invest appears or the invest resolves
+  // Auto-resolve Bookie bluff after 5 seconds if nobody responds
   useEffect(() => {
     if (!callBluffContextAction || callBluffContextAction.type !== 'invest') {
       return;
     }
-
-    // Reset minimized state on new/unresolved invest
-    setInvestBluffMinimized(false);
 
     const resolved = phaseActions.some(
       (a) =>
@@ -395,11 +391,14 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
     if (resolved) return;
 
     const timer = setTimeout(() => {
-      setInvestBluffMinimized(true);
+      onAction({
+        type: 'ignore_invest',
+        playerId: currentPlayer.id
+      });
     }, 5000);
 
     return () => clearTimeout(timer);
-  }, [callBluffContextAction, phaseActions]);
+  }, [callBluffContextAction, phaseActions, currentPlayer.id, onAction]);
 
   // Show card selection when a bluff is called on a steal
   useEffect(() => {
@@ -1244,26 +1243,20 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                   </button>
                 </div>
               ) : callBluffContextAction && callBluffContextAction.type === 'invest' ? (
-                investBluffMinimized ? (
-                  <div className="text-slate-400 text-sm text-center bg-slate-700/50 rounded-xl p-3">
-                    Bluff window ended
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <button
-                      onClick={() => setShowBluffModal(true)}
-                      className="py-4 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
-                    >
-                      CALL BLUFF
-                    </button>
-                    <button
-                      onClick={handleIgnoreInvest}
-                      className="py-4 bg-gradient-to-r from-slate-600 to-slate-700 hover:from-slate-500 hover:to-slate-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
-                    >
-                      IGNORE
-                    </button>
-                  </div>
-                )
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <button
+                    onClick={() => setShowBluffModal(true)}
+                    className="py-4 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                  >
+                    CALL BLUFF
+                  </button>
+                  <button
+                    onClick={handleIgnoreInvest}
+                    className="py-4 bg-gradient-to-r from-slate-600 to-slate-700 hover:from-slate-500 hover:to-slate-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                  >
+                    IGNORE
+                  </button>
+                </div>
               ) : callBluffContextAction && callBluffContextAction.type === 'insurance' ? (
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <button
@@ -1321,7 +1314,7 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
         )}
 
         {/* Poker Table Layout */}
-        <div className="relative w-full h-96 md:h-[600px] mb-14">
+        <div className="relative w-full h-96 md:h-[600px] mt-12 mb-14">
           {/* Table Surface */}
           <div className="absolute inset-0 bg-gradient-to-br from-green-800 to-green-900 rounded-full border-8 border-amber-700 shadow-2xl">
             <div className="absolute inset-4 bg-gradient-to-br from-green-700 to-green-800 rounded-full border-4 border-amber-600"></div>

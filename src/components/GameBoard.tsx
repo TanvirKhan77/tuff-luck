@@ -1321,7 +1321,7 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
         )}
 
         {/* Poker Table Layout */}
-        <div className="relative w-full h-96 md:h-[600px] mb-6">
+        <div className="relative w-full h-96 md:h-[600px] mb-14">
           {/* Table Surface */}
           <div className="absolute inset-0 bg-gradient-to-br from-green-800 to-green-900 rounded-full border-8 border-amber-700 shadow-2xl">
             <div className="absolute inset-4 bg-gradient-to-br from-green-700 to-green-800 rounded-full border-4 border-amber-600"></div>
@@ -1399,10 +1399,27 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                           <span className="text-blue-300">Sec: ${player.insurance_amount}</span>
                         </div>
                       )}
+                      {(() => {
+                        // Show investments on this player from other players
+                        const investActions = phaseActions.filter(a => a.type === 'invest' && a.targetId === player.id);
+                        const totalInvestedOnPlayer = investActions.reduce((sum, a) => sum + (a.amount || 0), 0);
+
+                        return totalInvestedOnPlayer > 0 ? (
+                          <div className="flex items-center gap-1 bg-green-500/10 border border-green-500/30 rounded p-1">
+                            <TrendingUp className="w-3 h-3 text-green-400" />
+                            <span className="text-green-300">
+                              {investActions.map(a => {
+                                const investor = players.find(p => p.id === a.playerId);
+                                return investor ? `${investor.player_name}: $${a.amount}` : '';
+                              }).join(', ')}
+                            </span>
+                          </div>
+                        ) : null;
+                      })()}
                       {player.invested_amount > 0 && (
-                        <div className="flex items-center gap-1 bg-green-500/10 border border-green-500/30 rounded p-1">
-                          <TrendingUp className="w-3 h-3 text-green-400" />
-                          <span className="text-green-300">Inv: ${player.invested_amount}</span>
+                        <div className="flex items-center gap-1 bg-emerald-500/10 border border-emerald-500/30 rounded p-1">
+                          <TrendingUp className="w-3 h-3 text-emerald-400" />
+                          <span className="text-emerald-300">My Inv: ${player.invested_amount}</span>
                         </div>
                       )}
                       {getAvailableMoney(player) > 0 && (

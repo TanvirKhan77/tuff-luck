@@ -26,34 +26,35 @@ interface GameBoardProps {
 }
 
 export default function GameBoard({ room, players, currentPlayer, onAction, cardLossSelection, onCardLossSelectionChange, cardSelection, onCardSelectionChange }: GameBoardProps) {
-  const [claimedCard, setClaimedCard] = useState<CardType | null>(null);
-  const [targetPlayer, setTargetPlayer] = useState<string | null>(null);
-  const [showActionModal, setShowActionModal] = useState(false);
-  const [showBluffModal, setShowBluffModal] = useState(false);
-  const [investAmount, setInvestAmount] = useState<number>(100);
-  const [investTarget, setInvestTarget] = useState<string | null>(null);
-  const [insuranceAmount, setInsuranceAmount] = useState<number>(0);
-  const [pendingAction, setPendingAction] = useState<any>(null);
-  const [showCardSelection, setShowCardSelection] = useState(false);
-  const [availableCards, setAvailableCards] = useState<CardType[]>([]);
-  const [selectedCards, setSelectedCards] = useState<CardType[]>([]);
-  // Index-based selection to support duplicates
-  const [selectedCardIndices, setSelectedCardIndices] = useState<number[]>([]);
-  const [stealTargetPlayer, setStealTargetPlayer] = useState<string | null>(null);
-  const [stealClaimedCard, setStealClaimedCard] = useState<CardType | null>(null);
-  const [lastProcessedActionId, setLastProcessedActionId] = useState<string | null>(null);
-  const [selectedDuelCard, setSelectedDuelCard] = useState<CardType | null>(null);
-  const [duelCardConfirmed, setDuelCardConfirmed] = useState<boolean>(false);
-  const [showCardLossSelection, setShowCardLossSelection] = useState(false);
-const [cardLossContext, setCardLossContext] = useState<{
-  reason: string;
-  callerName: string;
-} | null>(null);
+   const [claimedCard, setClaimedCard] = useState<CardType | null>(null);
+   const [targetPlayer, setTargetPlayer] = useState<string | null>(null);
+   const [showActionModal, setShowActionModal] = useState(false);
+   const [showBluffModal, setShowBluffModal] = useState(false);
+   const [investAmount, setInvestAmount] = useState<number>(100);
+   const [investTarget, setInvestTarget] = useState<string | null>(null);
+   const [insuranceAmount, setInsuranceAmount] = useState<number>(0);
+   const [pendingAction, setPendingAction] = useState<any>(null);
+   const [showCardSelection, setShowCardSelection] = useState(false);
+   const [availableCards, setAvailableCards] = useState<CardType[]>([]);
+   const [selectedCards, setSelectedCards] = useState<CardType[]>([]);
+   // Index-based selection to support duplicates
+   const [selectedCardIndices, setSelectedCardIndices] = useState<number[]>([]);
+   const [stealTargetPlayer, setStealTargetPlayer] = useState<string | null>(null);
+   const [stealClaimedCard, setStealClaimedCard] = useState<CardType | null>(null);
+   const [lastProcessedActionId, setLastProcessedActionId] = useState<string | null>(null);
+   const [selectedDuelCard, setSelectedDuelCard] = useState<CardType | null>(null);
+   const [duelCardConfirmed, setDuelCardConfirmed] = useState<boolean>(false);
+   const [showCardLossSelection, setShowCardLossSelection] = useState(false);
+ const [cardLossContext, setCardLossContext] = useState<{
+   reason: string;
+   callerName: string;
+ } | null>(null);
 
 const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
 
-  // Room code copy state and handler MUST be inside the component
-  const [roomCodeCopied, setRoomCodeCopied] = useState(false);
+   // Room code copy state and handler MUST be inside the component
+   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
+   const [allInvestActions, setAllInvestActions] = useState<any[]>([]);
   const copyRoomCode = async () => {
     await navigator.clipboard.writeText(room.code);
     setRoomCodeCopied(true);
@@ -66,6 +67,44 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
       window.location.reload();
     }
   };
+
+  // Fetch all invest actions for persistent display
+  useEffect(() => {
+    if (!room) return;
+
+    const fetchInvests = async () => {
+      const { data } = await supabase
+        .from('game_actions')
+        .select('*')
+        .eq('game_room_id', room.id)
+        .eq('action_type', 'invest');
+      if (data) {
+        setAllInvestActions(data.map(d => d.action_data));
+      }
+    };
+
+    fetchInvests();
+
+    const channel = supabase
+      .channel(`invests:${room.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'game_actions',
+          filter: `game_room_id=eq.${room.id}`
+        },
+        () => {
+          fetchInvests();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [room?.id]);
 
   // Handle card loss selection from App.tsx
   useEffect(() => {
@@ -1394,16 +1433,24 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                       )}
                       {(() => {
                         // Show investments on this player from other players
-                        const investActions = phaseActions.filter(a => a.type === 'invest' && a.targetId === player.id);
-                        const totalInvestedOnPlayer = investActions.reduce((sum, a) => sum + (a.amount || 0), 0);
+                        const investActions = allInvestActions.filter(a => a.targetId === player.id);
+
+                        // Group investments by investor and sum amounts
+                        const investmentsByInvestor: Record<string, number> = {};
+                        for (const action of investActions) {
+                          const investorId = action.playerId;
+                          investmentsByInvestor[investorId] = (investmentsByInvestor[investorId] || 0) + (action.amount || 0);
+                        }
+
+                        const totalInvestedOnPlayer = Object.values(investmentsByInvestor).reduce((sum, amount) => sum + amount, 0);
 
                         return totalInvestedOnPlayer > 0 ? (
                           <div className="flex items-center gap-1 bg-green-500/10 border border-green-500/30 rounded p-1">
                             <TrendingUp className="w-3 h-3 text-green-400" />
                             <span className="text-green-300">
-                              {investActions.map(a => {
-                                const investor = players.find(p => p.id === a.playerId);
-                                return investor ? `${investor.player_name}: $${a.amount}` : '';
+                              {Object.entries(investmentsByInvestor).map(([investorId, amount]) => {
+                                const investor = players.find(p => p.id === investorId);
+                                return investor ? `${investor.player_name}: $${amount}` : `Unknown: $${amount}`;
                               }).join(', ')}
                             </span>
                           </div>

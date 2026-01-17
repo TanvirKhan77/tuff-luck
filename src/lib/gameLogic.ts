@@ -47,7 +47,13 @@ export function dealCards(playerCount: number): CardType[][] {
         '4', '4', '4'
     ];
 
-    const shuffled = [...deck].sort(() => Math.random() - 0.5);
+    // Proper Fisher-Yates shuffle algorithm
+    const shuffled = [...deck];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+
     const hands: CardType[][] = Array(playerCount).fill(null).map(() => []);
 
     for (let p = 0; p < playerCount; p++) {
@@ -93,9 +99,13 @@ export function generateFreshCards(count: number): CardType[] {
         '4', '4', '4'
     ];
 
-    // Shuffle the deck
-    const shuffled = [...deck].sort(() => Math.random() - 0.5);
-    
+    // Proper Fisher-Yates shuffle algorithm
+    const shuffled = [...deck];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+
     // Return the requested number of cards
     return shuffled.slice(0, count);
 }

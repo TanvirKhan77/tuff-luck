@@ -1377,6 +1377,12 @@ function App() {
                 .eq('id', investor.id);
             }
 
+            // Remove settled investment actions from phase actions to update UI
+            const settledInvestActions = pairInvestActions.map(ia => ia);
+            newActions = newActions.filter(action =>
+              !(action.type === 'invest' && pairTargets.includes(action.targetId))
+            );
+
             if (winnerId && !isDraw) {
               // Winner gets base duel payout
               const winner = players.find(p => p.id === winnerId)!;

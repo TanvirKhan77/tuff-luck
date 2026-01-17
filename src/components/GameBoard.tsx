@@ -993,13 +993,6 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
               </>
             )}
 
-            <button
-              onClick={() => handleAction('chicken_out')}
-              className="w-full py-3 bg-yellow-700 hover:bg-yellow-600 text-white font-bold rounded-lg transition-all"
-            >
-              CHICKEN OUT (+$25)
-            </button>
-
            <button
              onClick={() => {
                setShowActionModal(false);
@@ -1518,6 +1511,17 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                ))}
              </div>
            </div>
+
+           {isMyTurn && currentPhase !== 'duel' && currentPhase !== 'finished' && !showTaxResponse && !canCallBluff && (
+             <div className="mt-6 text-center">
+               <button
+                 onClick={() => onAction({ type: 'chicken_out', playerId: currentPlayer.id })}
+                 className="px-8 py-3 bg-gradient-to-r from-yellow-600 to-yellow-700 hover:from-yellow-500 hover:to-yellow-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+               >
+                 CHICKEN OUT (+$25)
+               </button>
+             </div>
+           )}
          </div>
        </div>
       </div>

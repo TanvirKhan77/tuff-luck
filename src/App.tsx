@@ -722,10 +722,10 @@ function App() {
           showDialog({
             type: 'invest',
             title: 'BOOKIE INVESTMENT',
-            message: `You invested $${action.amount} on ${targetPlayerName}.`,
+            message: `You invested $${action.amount} on ${targetPlayerName}.`, 
             targetPlayer: targetPlayerName,
             amount: action.amount
-          });
+          });  
         } else {
           // Persist invalid attempt
           newActions = [...existingActions, action];

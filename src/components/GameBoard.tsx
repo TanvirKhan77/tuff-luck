@@ -2,8 +2,7 @@ import { useState, useEffect } from 'react';
 import { Player, GameRoom, CardType, CARDS } from '../lib/supabase';
 import { getCardIcon } from '../lib/gameLogic';
 import GameCard from './GameCard';
-import { Shield, AlertTriangle, TrendingUp, LogOut } from 'lucide-react';
-import { Copy, Check } from 'lucide-react';
+import { Shield, AlertTriangle, TrendingUp, LogOut, Copy, Check, ChevronDown, ChevronUp, Trophy } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
 interface GameBoardProps {
@@ -26,35 +25,37 @@ interface GameBoardProps {
 }
 
 export default function GameBoard({ room, players, currentPlayer, onAction, cardLossSelection, onCardLossSelectionChange, cardSelection, onCardSelectionChange }: GameBoardProps) {
-   const [claimedCard, setClaimedCard] = useState<CardType | null>(null);
-   const [targetPlayer, setTargetPlayer] = useState<string | null>(null);
-   const [showActionModal, setShowActionModal] = useState(false);
-   const [showBluffModal, setShowBluffModal] = useState(false);
-   const [investAmount, setInvestAmount] = useState<number>(100);
-   const [investTarget, setInvestTarget] = useState<string | null>(null);
-   const [insuranceAmount, setInsuranceAmount] = useState<number>(0);
-   const [pendingAction, setPendingAction] = useState<any>(null);
-   const [showCardSelection, setShowCardSelection] = useState(false);
-   const [availableCards, setAvailableCards] = useState<CardType[]>([]);
-   const [selectedCards, setSelectedCards] = useState<CardType[]>([]);
-   // Index-based selection to support duplicates
-   const [selectedCardIndices, setSelectedCardIndices] = useState<number[]>([]);
-   const [stealTargetPlayer, setStealTargetPlayer] = useState<string | null>(null);
-   const [stealClaimedCard, setStealClaimedCard] = useState<CardType | null>(null);
-   const [lastProcessedActionId, setLastProcessedActionId] = useState<string | null>(null);
-   const [selectedDuelCard, setSelectedDuelCard] = useState<CardType | null>(null);
-   const [duelCardConfirmed, setDuelCardConfirmed] = useState<boolean>(false);
-   const [showCardLossSelection, setShowCardLossSelection] = useState(false);
- const [cardLossContext, setCardLossContext] = useState<{
-   reason: string;
-   callerName: string;
- } | null>(null);
+  const [claimedCard, setClaimedCard] = useState<CardType | null>(null);
+  const [targetPlayer, setTargetPlayer] = useState<string | null>(null);
+  const [showActionModal, setShowActionModal] = useState(false);
+  const [showBluffModal, setShowBluffModal] = useState(false);
+  const [investAmount, setInvestAmount] = useState<number>(100);
+  const [investTarget, setInvestTarget] = useState<string | null>(null);
+  const [insuranceAmount, setInsuranceAmount] = useState<number>(0);
+  const [pendingAction, setPendingAction] = useState<any>(null);
+  const [showCardSelection, setShowCardSelection] = useState(false);
+  const [availableCards, setAvailableCards] = useState<CardType[]>([]);
+  const [selectedCards, setSelectedCards] = useState<CardType[]>([]);
+  // Index-based selection to support duplicates
+  const [selectedCardIndices, setSelectedCardIndices] = useState<number[]>([]);
+  const [stealTargetPlayer, setStealTargetPlayer] = useState<string | null>(null);
+  const [stealClaimedCard, setStealClaimedCard] = useState<CardType | null>(null);
+  const [lastProcessedActionId, setLastProcessedActionId] = useState<string | null>(null);
+  const [selectedDuelCard, setSelectedDuelCard] = useState<CardType | null>(null);
+  const [duelCardConfirmed, setDuelCardConfirmed] = useState<boolean>(false);
+  const [showCardLossSelection, setShowCardLossSelection] = useState(false);
+  const [cardLossContext, setCardLossContext] = useState<{
+    reason: string;
+    callerName: string;
+  } | null>(null);
 
-const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
+  const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
 
-   // Room code copy state and handler MUST be inside the component
-   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
-   const [allInvestActions, setAllInvestActions] = useState<any[]>([]);
+  // Room code copy state and handler MUST be inside the component
+  const [roomCodeCopied, setRoomCodeCopied] = useState(false);
+  const [allInvestActions, setAllInvestActions] = useState<any[]>([]);
+  const [isHandCollapsed, setIsHandCollapsed] = useState(false);
+  const [handMode, setHandMode] = useState<'claim' | 'bluff'>('claim');
   const copyRoomCode = async () => {
     await navigator.clipboard.writeText(room.code);
     setRoomCodeCopied(true);
@@ -126,12 +127,12 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
         const targetPlayer = players.find(p => p.player_name === cardSelection.targetPlayer);
         if (targetPlayer) {
           setStealTargetPlayer(targetPlayer.id);
-            setStealClaimedCard('7');
-            // Combine thief's and target's hands; thief will pick exactly 2 to keep
-            const allCards = [...currentPlayer.cards, ...targetPlayer.cards];
-            setAvailableCards(allCards);
-            setSelectedCardIndices([]);
-            setShowCardSelection(true);
+          setStealClaimedCard('7');
+          // Combine thief's and target's hands; thief will pick exactly 2 to keep
+          const allCards = [...currentPlayer.cards, ...targetPlayer.cards];
+          setAvailableCards(allCards);
+          setSelectedCardIndices([]);
+          setShowCardSelection(true);
         }
         onCardSelectionChange(null);
       }
@@ -141,22 +142,35 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
   const currentTurnPlayer = activePlayers[room.current_phase?.currentPlayerIndex || 0];
   const isMyTurn = currentTurnPlayer?.id === currentPlayer.id;
   const currentPhase = room.status;
+  const claimCards = (currentPlayer.cards || []).slice(0, 2);
+  const bluffCards = (['K', 'Q', 'J', 'A', '7', '4'] as CardType[]).filter((type) => !claimCards.includes(type));
+  const handCardsToShow = currentPhase === 'duel' ? (currentPlayer.cards || []) : handMode === 'claim' ? claimCards : bluffCards;
+  const headerTurnLabel =
+    currentPhase === 'finished'
+      ? 'Game Over'
+      : currentPhase === 'duel'
+        ? 'Duel Phase'
+        : isMyTurn
+          ? 'Your Turn'
+          : `${currentTurnPlayer?.player_name || 'Waiting'}'s Turn`;
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
 
   // Derive latest broadcast action from room for shared prompts
   const phaseActions = room.current_phase?.actions || [];
   const lastAction = phaseActions.length > 0 ? phaseActions[phaseActions.length - 1] : null;
+  const latestDuelResult = [...phaseActions].reverse().find((a) => a.type === 'duel_result') || null;
   const lastTaxIndex = phaseActions.reduce((pos, a, idx) => (a.type === 'tax' ? idx : pos), -1);
   const lastTaxAction = lastTaxIndex !== -1 ? phaseActions[lastTaxIndex] : null;
   // Include call_bluff as a valid tax response
   const hasRespondedToLastTax =
     lastTaxIndex !== -1
       ? phaseActions.slice(lastTaxIndex + 1).some(
-          (a) =>
-            ((a.type === 'block_tax' || a.type === 'pay_tax') && a.playerId === currentPlayer.id) ||
-            (a.type === 'call_bluff' &&
-              a.playerId === currentPlayer.id &&
-              (a.context === 'tax' || a.context === 'block_tax'))
-        )
+        (a) =>
+          ((a.type === 'block_tax' || a.type === 'pay_tax') && a.playerId === currentPlayer.id) ||
+          (a.type === 'call_bluff' &&
+            a.playerId === currentPlayer.id &&
+            (a.context === 'tax' || a.context === 'block_tax'))
+      )
       : false;
   const showTaxResponse =
     lastTaxAction &&
@@ -207,10 +221,10 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
       if (a.type === 'steal') {
         // Only the targeted player should see the banner, and only until this steal is resolved
         if (a.targetId !== currentPlayer.id) return false;
-      
+
         const idx = phaseActions.findIndex((x) => x === a);
         const afterSteal = idx !== -1 ? phaseActions.slice(idx + 1) : [];
-      
+
         const resolved = afterSteal.some(
           (r) =>
             // Bluff on steal has a recorded outcome (whether correct or not)
@@ -223,7 +237,7 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
             // Thief confirmed selection for this target
             (r.type === 'steal_confirm' && r.targetId === a.targetId)
         );
-      
+
         return !resolved;
       }
 
@@ -278,37 +292,37 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
     }) || null;
 
   // Find all pending blocks that the current player (taxer) can call bluff on
-  const pendingTaxBlocks = phaseActions.filter(action => 
-    action.type === 'block_tax' && 
+  const pendingTaxBlocks = phaseActions.filter(action =>
+    action.type === 'block_tax' &&
     action.taxerId === currentPlayer.id &&
-    !phaseActions.some(response => 
-      (response.type === 'call_bluff' && 
-       response.targetPlayerId === action.playerId &&
-       response.context === 'block_tax') ||
-      (response.type === 'ignore_block' && 
-       response.targetPlayerId === action.playerId &&
-       response.context === 'block_tax')
+    !phaseActions.some(response =>
+      (response.type === 'call_bluff' &&
+        response.targetPlayerId === action.playerId &&
+        response.context === 'block_tax') ||
+      (response.type === 'ignore_block' &&
+        response.targetPlayerId === action.playerId &&
+        response.context === 'block_tax')
     )
   );
 
   // Find all pending steal blocks that the current player (thief) can call bluff on
-  const pendingStealBlocks = phaseActions.filter(action => 
-    action.type === 'block_steal' && 
+  const pendingStealBlocks = phaseActions.filter(action =>
+    action.type === 'block_steal' &&
     action.thiefId === currentPlayer.id &&
-    !phaseActions.some(response => 
-      (response.type === 'call_bluff' && 
-       response.targetPlayerId === action.playerId &&
-       response.context === 'block_steal') ||
-      (response.type === 'ignore_block' && 
-       response.targetPlayerId === action.playerId &&
-       response.context === 'block_steal')
+    !phaseActions.some(response =>
+      (response.type === 'call_bluff' &&
+        response.targetPlayerId === action.playerId &&
+        response.context === 'block_steal') ||
+      (response.type === 'ignore_block' &&
+        response.targetPlayerId === action.playerId &&
+        response.context === 'block_steal')
     )
   );
 
   console.log('Pending blocks debug:', {
-    phaseActions: phaseActions.map(a => ({ 
-      type: a.type, 
-      playerId: a.playerId, 
+    phaseActions: phaseActions.map(a => ({
+      type: a.type,
+      playerId: a.playerId,
       thiefId: a.thiefId,
       targetPlayerId: a.targetPlayerId,
       context: a.context
@@ -332,6 +346,18 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
     (!!callBluffContextAction ||
       pendingBlocks.length > 0 ||
       (taxedByLatest && !hasRespondedToLastTax));
+
+  const canUseHandActions =
+    isMyTurn &&
+    currentPhase !== 'duel' &&
+    currentPhase !== 'finished' &&
+    !showTaxResponse &&
+    !canCallBluff;
+
+  useEffect(() => {
+    setIsHandCollapsed(!isMyTurn);
+    if (isMyTurn) setHandMode('claim');
+  }, [isMyTurn]);
 
   // Auto-resolve insurance bluff after 5 seconds if nobody responds
   useEffect(() => {
@@ -359,17 +385,17 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
   useEffect(() => {
     const phaseActions = room.current_phase?.actions || [];
     const lastAction = phaseActions[phaseActions.length - 1];
-    
+
     // Only process if we haven't already processed this action
     if (!lastAction || lastAction.id === lastProcessedActionId) return;
-  
+
     // Case 1: Bluff called on steal and thief was WRONG - thief gets to pick from combined hands
     if (lastAction.type === 'call_bluff' && lastAction.context === 'steal' && lastAction.wasCorrect === false) {
-      const stealAction = phaseActions.find(action => 
+      const stealAction = phaseActions.find(action =>
         action.type === 'steal' &&
         action.playerId === lastAction.targetPlayerId
       );
-  
+
       if (stealAction && currentPlayer.id === lastAction.targetPlayerId) {
         const target = players.find(p => p.id === stealAction.targetId);
         if (target) {
@@ -383,7 +409,7 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
         }
       }
     }
-    
+
     // Case 2: Bluff called on steal and thief was CORRECT - steal fails, no card selection
     else if (lastAction.type === 'call_bluff' && lastAction.context === 'steal' && lastAction.wasCorrect === true) {
       // If the bluff call was correct, the steal fails and we just mark the action as processed
@@ -394,13 +420,13 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
       setStealClaimedCard(null);
       setShowCardSelection(false);
     }
-    
+
     // Case 3: Target accepted the steal - thief gets to pick from combined hands
     else if (lastAction.type === 'accept_steal' && lastAction.thiefId === currentPlayer.id) {
       const stealAction = [...phaseActions].reverse().find(
         (a) => a.type === 'steal' && a.playerId === lastAction.thiefId
       );
-  
+
       if (stealAction) {
         const target = players.find(p => p.id === stealAction.targetId);
         if (target) {
@@ -445,7 +471,7 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
     const lastActionLocal = phaseActions[phaseActions.length - 1];
 
     if (lastActionLocal && lastActionLocal.type === 'call_bluff' && lastActionLocal.context === 'steal') {
-      const stealAction = phaseActions.find(action => 
+      const stealAction = phaseActions.find(action =>
         action.type === 'steal' &&
         action.playerId === lastActionLocal.targetPlayerId
       );
@@ -493,12 +519,12 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
 
   const handleClaimCard = (card: CardType) => {
     if (!isMyTurn || currentPhase === 'duel') return;
-    
+
     // Don't allow card claiming during tax/bluff resolution
     if (showTaxResponse || canCallBluff) {
       return;
     }
-    
+
     setClaimedCard(card);
     setShowActionModal(true);
   };
@@ -611,7 +637,7 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
             // Store the values in separate state variables
             setStealTargetPlayer(targetPlayer);
             setStealClaimedCard(claimedCard);
-            
+
             // Combine thief's cards with target's cards (should be 4 total)
             const allCards = [...currentPlayer.cards, ...target.cards];
             setAvailableCards(allCards);
@@ -727,8 +753,8 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
         target.type === 'block_tax'
           ? target.taxerId
           : target.type === 'tax'
-          ? target.playerId
-          : undefined
+            ? target.playerId
+            : undefined
     });
 
     // If calling bluff on a steal, minimize the window immediately
@@ -796,294 +822,312 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
     return player.money - player.insurance_amount - player.invested_amount;
   };
 
+  const getActionPhaseLabel = (action: any) => {
+    const duelTypes = new Set(['duel_start', 'duel_card', 'duel_result']);
+    if (duelTypes.has(action?.type)) return 'DUEL';
+    if (room.status === 'transaction_2') return 'TRANSACTION 2';
+    return 'TRANSACTION 1';
+  };
+
+  const getActionSummary = (action: any) => {
+    if (!action) return 'No action';
+    if (action.type === 'duel_result') {
+      const winner = action.winnerName || 'DRAW';
+      const loser = action.loserName || 'No Loser';
+      return `${winner} defeated ${loser}`;
+    }
+    if (action.type === 'duel_start') {
+      return `Duel round ${(action.roundIndex ?? 0) + 1} started`;
+    }
+    return String(action.type || '').replaceAll('_', ' ');
+  };
+
   const renderActionModal = () => {
     if (!showActionModal || !claimedCard) return null;
     const cardInfo = CARDS[claimedCard];
 
     return (
-      <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
-        <div className="bg-gradient-to-br from-slate-800 to-slate-900 rounded-3xl p-8 max-w-lg w-full border-4 border-slate-600 shadow-2xl relative overflow-hidden">
-          <div className="absolute inset-0 bg-gradient-to-br from-yellow-500/5 to-orange-500/5"></div>
+      <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-3">
+        <div className="bg-gradient-to-br from-slate-900/95 via-slate-900 to-slate-950 rounded-2xl p-3.5 md:p-4 max-w-[22rem] w-full border border-cyan-300/35 shadow-[0_20px_50px_rgba(0,0,0,0.6)] relative overflow-hidden">
+          <div className="absolute inset-0 bg-gradient-to-br from-cyan-500/10 via-blue-500/10 to-fuchsia-500/10"></div>
           <div className="relative z-10">
-            <div className="bg-gradient-to-r from-yellow-500/20 to-orange-500/20 border-2 border-yellow-500/50 rounded-2xl p-4 mb-6 shadow-lg">
-              <div className="flex items-center gap-3 mb-2">
-                <div className="w-8 h-8 bg-yellow-500 rounded-xl flex items-center justify-center">
-                  <span className="text-slate-900 font-black text-sm">⚠️</span>
+            <div className="rounded-xl border border-cyan-300/35 bg-slate-900/80 p-3 mb-3 shadow-[0_0_20px_rgba(34,211,238,0.15)]">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-300 to-fuchsia-300 text-slate-900 font-black flex items-center justify-center text-lg">
+                  {getCardIcon(claimedCard)}
                 </div>
-                <div>
-                  <p className="text-yellow-400 text-lg font-bold">
-                    You are CLAIMING to have: {cardInfo.name}
-                  </p>
-                  <p className="text-slate-300 text-sm">
-                    Other players can call your bluff!
-                  </p>
+                <div className="min-w-0">
+                  <p className="text-cyan-100 text-[10px] font-black uppercase tracking-[0.14em]">Claim Card</p>
+                  <p className="text-white text-sm font-bold truncate">{cardInfo.name} ({claimedCard})</p>
+                  <p className="text-slate-300 text-[11px]">Players can call your bluff.</p>
                 </div>
               </div>
             </div>
 
-            <div className="text-center mb-6">
-              <h3 className="text-3xl font-black text-white mb-3">
-                {cardInfo.name} - {claimedCard}
-              </h3>
-              <p className="text-slate-300 text-lg">{cardInfo.description}</p>
+            <div className="text-center mb-2">
+              <p className="text-slate-300 text-[11px] md:text-xs leading-relaxed">{cardInfo.description}</p>
             </div>
 
-          <div className="space-y-3">
-            {claimedCard === 'K' && (
-              <button
-                onClick={() => handleAction('tax')}
-                className="w-full py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-lg transition-all"
-              >
-                TAX ALL PLAYERS $25
-              </button>
-            )}
+            <div className="space-y-2">
+              {claimedCard === 'K' && (
+                <button
+                  onClick={() => handleAction('tax')}
+                  className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/40 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]"
+                >
+                  TAX ALL PLAYERS $25
+                </button>
+              )}
 
-            {claimedCard === 'Q' && (
-              <>
-                <p className="text-slate-400 text-sm">Select a target player to bribe:</p>
-                <div className="space-y-2 max-h-48 overflow-y-auto">
-                  {activePlayers
-                    .filter(p => p.id !== currentPlayer.id && p.insurance_amount > 0)
-                    .map(p => (
-                      <button
-                        key={p.id}
-                        onClick={() => setTargetPlayer(p.id)}
-                        className={`w-full py-2 px-4 rounded-lg font-bold transition-all ${
-                          targetPlayer === p.id
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
-                        }`}
-                      >
-                        {p.player_name} (Insured: ${p.insurance_amount})
-                      </button>
-                    ))}
-                </div>
-                {targetPlayer && currentPlayer.money >= 25 && (
-                  <button
-                    onClick={() => handleAction('bribe')}
-                    className="w-full py-3 bg-gradient-to-r from-pink-600 to-pink-700 hover:from-pink-500 hover:to-pink-600 text-white font-bold rounded-lg transition-all"
-                  >
-                    BRIBE - BREAK INSURANCE ($25)
-                  </button>
-                )}
-                {currentPlayer.money < 25 && (
-                  <p className="text-red-400 text-sm text-center">Need $25 to bribe!</p>
-                )}
-              </>
-            )}
-
-            {claimedCard === 'J' && (
-              <>
-                <p className="text-slate-400 text-sm">Invest in a duelist:</p>
-                <div className="space-y-2 max-h-32 overflow-y-auto mb-3">
-                  {activePlayers.map(p => (
-                    <button
-                      key={p.id}
-                      onClick={() => setInvestTarget(p.id)}
-                      className={`w-full py-2 px-4 rounded-lg font-bold transition-all ${
-                        investTarget === p.id
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
-                      }`}
-                    >
-                      {p.player_name}
-                    </button>
-                  ))}
-                </div>
-                {investTarget && getAvailableMoney(currentPlayer) >= 100 && (
-                  <button
-                    onClick={() => handleAction('invest')}
-                    className="w-full py-3 bg-gradient-to-r from-green-600 to-green-700 hover:from-green-500 hover:to-green-600 text-white font-bold rounded-lg transition-all"
-                  >
-                    INVEST $100
-                  </button>
-                )}
-                {getAvailableMoney(currentPlayer) < 100 && (
-                  <p className="text-red-400 text-sm text-center">Need $100 to invest!</p>
-                )}
-              </>
-            )}
-
-            {claimedCard === 'A' && (
-              <>
-                <p className="text-slate-400 text-sm">Select a target for lawsuit:</p>
-                <div className="space-y-2 max-h-48 overflow-y-auto">
-                  {activePlayers
-                    .filter(p => p.id !== currentPlayer.id)
-                    .map(p => {
-                      const vulnerable = getAvailableMoney(p);
-                      return (
+              {claimedCard === 'Q' && (
+                <>
+                  <p className="text-slate-400 text-sm">Select a target player to bribe:</p>
+                  <div className="space-y-2 max-h-40 overflow-y-auto">
+                    {activePlayers
+                      .filter(p => p.id !== currentPlayer.id && p.insurance_amount > 0)
+                      .map(p => (
                         <button
                           key={p.id}
                           onClick={() => setTargetPlayer(p.id)}
-                          className={`w-full py-2 px-4 rounded-lg font-bold transition-all ${
-                            targetPlayer === p.id
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
-                          }`}
+                          className={`w-full py-2.5 px-3 rounded-lg font-black text-[11px] uppercase tracking-[0.08em] transition-all border ${targetPlayer === p.id
+                              ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100'
+                              : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'
+                            }`}
                         >
-                          {p.player_name} (Vulnerable: ${Math.max(vulnerable, 0)})
+                          {p.player_name} (Insured: ${p.insurance_amount})
                         </button>
-                      );
-                    })}
-                </div>
-                {(() => {
-                  const selectedTarget = players.find(p => p.id === targetPlayer);
-                  const selectedTargetAvailable = selectedTarget ? Math.max(getAvailableMoney(selectedTarget), 0) : 0;
+                      ))}
+                  </div>
+                  {targetPlayer && currentPlayer.money >= 25 && (
+                    <button
+                      onClick={() => handleAction('bribe')}
+                      className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-fuchsia-600 hover:from-cyan-400 hover:to-fuchsia-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/35 transition-all shadow-[0_8px_22px_rgba(34,211,238,0.32)]"
+                    >
+                      BRIBE - BREAK INSURANCE ($25)
+                    </button>
+                  )}
+                  {currentPlayer.money < 25 && (
+                    <p className="text-red-400 text-sm text-center">Need $25 to bribe!</p>
+                  )}
+                </>
+              )}
 
-                  return (
-                    <>
-                      {targetPlayer && currentPlayer.money >= 25 && (
-                        <button
-                          onClick={() => handleAction('lawsuit')}
-                          disabled={selectedTargetAvailable <= 0}
-                          className={`w-full py-3 font-bold rounded-lg transition-all ${
-                            selectedTargetAvailable <= 0
-                              ? 'bg-slate-700 text-slate-400 cursor-not-allowed opacity-60'
-                              : 'bg-gradient-to-r from-slate-700 to-slate-900 hover:from-slate-600 hover:to-slate-800 text-white'
-                          }`}
-                        >
-                          FILE LAWSUIT ($25)
-                        </button>
-                      )}
-                      {targetPlayer && selectedTargetAvailable <= 0 && (
-                        <div className="mt-2 bg-red-500/10 border border-red-500 rounded-lg p-2 text-red-400 text-sm font-semibold">
-                          No available balance can't file lawsuit
-                        </div>
-                      )}
-                    </>
-                  );
-                })()}
-              </>
-            )}
-
-            {claimedCard === '7' && (
-              <>
-                <p className="text-slate-400 text-sm">Select a target to steal from:</p>
-                <div className="space-y-2 max-h-48 overflow-y-auto">
-                  {activePlayers
-                    .filter(p => p.id !== currentPlayer.id)
-                    .map(p => (
+              {claimedCard === 'J' && (
+                <>
+                  <p className="text-slate-400 text-sm">Invest in a duelist:</p>
+                  <div className="space-y-2 max-h-32 overflow-y-auto mb-3">
+                    {activePlayers.map(p => (
                       <button
                         key={p.id}
-                        onClick={() => setTargetPlayer(p.id)}
-                        className={`w-full py-2 px-4 rounded-lg font-bold transition-all ${
-                          targetPlayer === p.id
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
-                        }`}
+                        onClick={() => setInvestTarget(p.id)}
+                        className={`w-full py-2 px-4 rounded-lg font-bold transition-all ${investTarget === p.id
+                            ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100'
+                            : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'
+                          }`}
                       >
-                        {p.player_name} ({p.cards?.length || 0} cards)
+                        {p.player_name}
                       </button>
                     ))}
-                </div>
-                {targetPlayer && (
-                  <button
-                    onClick={() => handleAction('steal')}
-                    className="w-full py-3 bg-gradient-to-r from-orange-600 to-orange-700 hover:from-orange-500 hover:to-orange-600 text-white font-bold rounded-lg transition-all"
-                  >
-                    STEAL HAND
-                  </button>
-                )}
-              </>
-            )}
-
-            {claimedCard === '4' && (
-              <>
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-sm font-semibold text-slate-300 mb-2">
-                      AMOUNT TO SECURE
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max={currentPlayer.money}
-                      value={insuranceAmount}
-                      onChange={(e) => setInsuranceAmount(Math.max(1, Math.min(currentPlayer.money, parseInt(e.target.value) || 0)))}
-                      onKeyDown={(e) => e.key === 'Enter' && insuranceAmount > 0 && insuranceAmount <= currentPlayer.money && handleAction('insurance')}
-                      placeholder="Enter amount"
-                      className="w-full px-4 py-2 bg-slate-900 border-2 border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-colors"
-                    />
-                    <div className="text-xs text-slate-400 mt-1">
-                      Available: ${currentPlayer.money}
-                    </div>
                   </div>
-                  
-                  {insuranceAmount > 0 && insuranceAmount <= currentPlayer.money ? (
+                  {investTarget && getAvailableMoney(currentPlayer) >= 100 && (
                     <button
-                      onClick={() => handleAction('insurance')}
-                      className="w-full py-3 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-500 hover:to-blue-600 text-white font-bold rounded-lg transition-all"
+                      onClick={() => handleAction('invest')}
+                      className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/35 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]"
                     >
-                      SECURE ${insuranceAmount}
+                      INVEST $100
                     </button>
-                  ) : (
-                    <div className="text-red-400 text-sm text-center">
-                      Enter a valid amount to secure
-                    </div>
                   )}
-                </div>
-              </>
-            )}
+                  {getAvailableMoney(currentPlayer) < 100 && (
+                    <p className="text-red-400 text-sm text-center">Need $100 to invest!</p>
+                  )}
+                </>
+              )}
 
-           <button
-             onClick={() => {
-               setShowActionModal(false);
-               setClaimedCard(null);
-               setTargetPlayer(null);
-             }}
-             className="w-full py-3 bg-gradient-to-r from-slate-700 to-slate-800 hover:from-slate-600 hover:to-slate-700 text-slate-300 font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
-           >
-             CANCEL
-           </button>
-         </div>
-         </div>
-       </div>
-     </div>
-   );
- };
+              {claimedCard === 'A' && (
+                <>
+                  <p className="text-slate-400 text-sm">Select a target for lawsuit:</p>
+                  <div className="space-y-2 max-h-40 overflow-y-auto">
+                    {activePlayers
+                      .filter(p => p.id !== currentPlayer.id)
+                      .map(p => {
+                        const vulnerable = getAvailableMoney(p);
+                        return (
+                          <button
+                            key={p.id}
+                            onClick={() => setTargetPlayer(p.id)}
+                            className={`w-full py-2.5 px-3 rounded-lg font-black text-[11px] uppercase tracking-[0.08em] transition-all border ${targetPlayer === p.id
+                                ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100'
+                                : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'
+                              }`}
+                          >
+                            {p.player_name} (Vulnerable: ${Math.max(vulnerable, 0)})
+                          </button>
+                        );
+                      })}
+                  </div>
+                  {(() => {
+                    const selectedTarget = players.find(p => p.id === targetPlayer);
+                    const selectedTargetAvailable = selectedTarget ? Math.max(getAvailableMoney(selectedTarget), 0) : 0;
+
+                    return (
+                      <>
+                        {targetPlayer && currentPlayer.money >= 25 && (
+                          <button
+                            onClick={() => handleAction('lawsuit')}
+                            disabled={selectedTargetAvailable <= 0}
+                            className={`w-full py-2.5 font-bold rounded-lg transition-all ${selectedTargetAvailable <= 0
+                                ? 'bg-slate-700 text-slate-400 cursor-not-allowed opacity-60'
+                                : 'bg-gradient-to-r from-cyan-600 to-blue-700 hover:from-cyan-500 hover:to-blue-600 text-white border border-cyan-200/35 shadow-[0_8px_22px_rgba(56,189,248,0.3)]'
+                              }`}
+                          >
+                            FILE LAWSUIT ($25)
+                          </button>
+                        )}
+                        {targetPlayer && selectedTargetAvailable <= 0 && (
+                          <div className="mt-2 bg-red-500/10 border border-red-500 rounded-lg p-2 text-red-400 text-sm font-semibold">
+                            No available balance can't file lawsuit
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </>
+              )}
+
+              {claimedCard === '7' && (
+                <>
+                  <p className="text-slate-400 text-sm">Select a target to steal from:</p>
+                  <div className="space-y-2 max-h-40 overflow-y-auto">
+                    {activePlayers
+                      .filter(p => p.id !== currentPlayer.id)
+                      .map(p => (
+                        <button
+                          key={p.id}
+                          onClick={() => setTargetPlayer(p.id)}
+                          className={`w-full py-2.5 px-3 rounded-lg font-black text-[11px] uppercase tracking-[0.08em] transition-all border ${targetPlayer === p.id
+                              ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100'
+                              : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'
+                            }`}
+                        >
+                          {p.player_name} ({p.cards?.length || 0} cards)
+                        </button>
+                      ))}
+                  </div>
+                  {targetPlayer && (
+                    <button
+                      onClick={() => handleAction('steal')}
+                      className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-fuchsia-600 hover:from-cyan-400 hover:to-fuchsia-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/35 transition-all shadow-[0_8px_22px_rgba(34,211,238,0.32)]"
+                    >
+                      STEAL HAND
+                    </button>
+                  )}
+                </>
+              )}
+
+              {claimedCard === '4' && (
+                <>
+                  <div className="space-y-2">
+                    <div className="min-w-0">
+                      <label className="block text-sm font-semibold text-slate-300 mb-2">
+                        AMOUNT TO SECURE
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max={currentPlayer.money}
+                        value={insuranceAmount}
+                        onChange={(e) => setInsuranceAmount(Math.max(1, Math.min(currentPlayer.money, parseInt(e.target.value) || 0)))}
+                        onKeyDown={(e) => e.key === 'Enter' && insuranceAmount > 0 && insuranceAmount <= currentPlayer.money && handleAction('insurance')}
+                        placeholder="Enter amount"
+                        className="w-full px-4 py-2 bg-slate-900/95 border border-cyan-300/30 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-cyan-300 focus:ring-2 focus:ring-cyan-400/20 transition-colors"
+                      />
+                      <div className="text-xs text-slate-400 mt-1">
+                        Available: ${currentPlayer.money}
+                      </div>
+                    </div>
+
+                    {insuranceAmount > 0 && insuranceAmount <= currentPlayer.money ? (
+                      <button
+                        onClick={() => handleAction('insurance')}
+                        className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/35 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]"
+                      >
+                        SECURE ${insuranceAmount}
+                      </button>
+                    ) : (
+                      <div className="text-red-400 text-sm text-center">
+                        Enter a valid amount to secure
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              <button
+                onClick={() => {
+                  setShowActionModal(false);
+                  setClaimedCard(null);
+                  setTargetPlayer(null);
+                }}
+                className="w-full py-2.5 bg-slate-800/95 hover:bg-slate-700 text-slate-100 font-black uppercase tracking-[0.08em] rounded-lg border border-slate-500/60 transition-all"
+              >
+                CANCEL
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-4">
-      <div className="max-w-7xl mx-auto">
+    <div className="game-shell h-[100dvh] overflow-hidden flex flex-col m-0 p-0">
+      <div className="h-full w-full pt-0 pb-28 md:pb-36 lg:pr-80 px-3 sm:px-4 md:px-5 overflow-y-auto flex flex-col">
         {/* Header */}
-        <div className="bg-gradient-to-r from-slate-800 via-slate-900 to-slate-800 rounded-3xl shadow-2xl p-8 mb-6 border-2 border-slate-600 relative overflow-hidden">
-          <div className="absolute inset-0 bg-gradient-to-r from-emerald-500/10 via-transparent to-blue-500/10"></div>
-          <div className="relative z-10 flex items-center justify-between">
-            <div className="flex-1">
-              <h1 className="text-4xl font-black text-white mb-2 drop-shadow-lg">TUFF LUCK</h1>
-              <div className="bg-emerald-500/20 border border-emerald-500/50 rounded-xl p-3 inline-block">
-                <p className="text-emerald-400 font-bold text-lg">{getPhaseDisplay()}</p>
+        <div className="fixed inset-x-0 !top-0 lg:right-80 z-50 neon-panel rounded-none px-2.5 py-2 sm:px-3 md:px-4 md:py-2.5 border-b border-cyan-400/20 relative overflow-hidden m-0">
+          <div className="absolute inset-0 bg-gradient-to-r from-cyan-400/10 via-transparent to-fuchsia-400/10"></div>
+          <div className="relative z-10 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h1 className="text-lg md:text-xl font-black text-cyan-300 uppercase tracking-[0.12em] leading-none">Tuff Luck</h1>
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 max-w-full">
+                <div className="bg-cyan-400/10 border border-cyan-300/40 rounded-lg px-2 py-1 max-w-full">
+                  <p className="text-cyan-200 font-bold text-[10px] md:text-xs uppercase tracking-[0.14em] truncate">{getPhaseDisplay()}</p>
+                </div>
+                <div
+                  className={`rounded-lg px-2 py-1 border max-w-full ${
+                    isMyTurn && currentPhase !== 'finished'
+                      ? 'bg-cyan-500/15 border-cyan-300/45 text-cyan-100'
+                      : 'bg-amber-500/15 border-amber-300/45 text-amber-100'
+                  }`}
+                >
+                  <p className="font-bold text-[10px] md:text-xs uppercase tracking-[0.12em] truncate">{headerTurnLabel}</p>
+                </div>
               </div>
               {room.status === 'finished' && winnerPlayerName && (
-                <div className="mt-3 bg-yellow-500/20 border border-yellow-500/50 rounded-xl p-3 inline-block">
-                  <p className="text-yellow-400 font-semibold">🏆 Winner: {winnerPlayerName}</p>
+                <div className="mt-1 bg-orange-400/15 border border-orange-300/40 rounded-lg px-2 py-1 inline-block">
+                  <p className="text-orange-200 font-semibold text-[10px] md:text-xs">Winner: {winnerPlayerName}</p>
                 </div>
               )}
             </div>
-            <div className="text-right">
-              <div className="flex justify-end mb-4">
-                <button
-                  onClick={handleExit}
-                  className="inline-flex items-center gap-2 px-4 py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white rounded-2xl border-2 border-red-500/50 shadow-lg transition-all transform hover:scale-105"
-                  title="Exit Game"
-                >
-                  <LogOut className="w-5 h-5" />
-                  <span className="font-semibold">EXIT</span>
-                </button>
-              </div>
-              <div className="inline-flex items-center gap-3 bg-gradient-to-r from-slate-700 to-slate-800 px-4 py-3 rounded-2xl border-2 border-slate-600 shadow-lg">
-                <span className="text-slate-300 text-sm font-semibold">ROOM CODE</span>
-                <span className="text-lg font-black text-emerald-400 tracking-widest">{room.code}</span>
+            <div className="flex flex-col items-end gap-1.5">
+              <button
+                onClick={handleExit}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-400 hover:to-red-500 text-white rounded-lg border border-rose-200/40 shadow-[0_8px_20px_rgba(239,68,68,0.35)] transition-all"
+                title="Exit Game"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="font-black text-xs uppercase tracking-[0.12em]">Exit</span>
+              </button>
+              <div className="inline-flex items-center justify-between gap-2 bg-slate-950/70 px-2 py-1.5 rounded-lg border border-cyan-300/35 shadow-lg min-w-[138px]">
+                <span className="text-slate-300 text-[10px] font-semibold uppercase tracking-[0.14em]">Room</span>
+                <span className="text-sm font-black text-orange-300 tracking-[0.2em]">{room.code}</span>
                 <button
                   onClick={copyRoomCode}
-                  className="p-2 hover:bg-slate-600 rounded-xl transition-all transform hover:scale-110"
+                  className="p-1.5 hover:bg-cyan-400/20 rounded-md transition-all"
                   title="Copy room code"
                 >
                   {roomCodeCopied ? (
-                    <Check className="w-5 h-5 text-emerald-500" />
+                    <Check className="w-3.5 h-3.5 text-cyan-300" />
                   ) : (
-                    <Copy className="w-5 h-5 text-slate-400" />
+                    <Copy className="w-3.5 h-3.5 text-slate-400" />
                   )}
                 </button>
               </div>
@@ -1091,43 +1135,27 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
           </div>
         </div>
 
-        {/* Turn Indicator */}
-        {currentTurnPlayer && !isMyTurn && currentPhase !== 'duel' && currentPhase !== 'finished' && (
-          <div className="bg-gradient-to-r from-yellow-500/20 to-orange-500/20 border-4 border-yellow-500 rounded-2xl p-6 mb-6 shadow-2xl relative overflow-hidden">
-            <div className="absolute inset-0 bg-gradient-to-r from-yellow-500/10 to-orange-500/10"></div>
-            <div className="relative z-10 text-center">
-              <div className="flex items-center justify-center gap-3 mb-2">
-                <div className="w-8 h-8 bg-yellow-500 rounded-full flex items-center justify-center">
-                  <span className="text-slate-900 font-black text-sm">⚡</span>
-                </div>
-                <p className="text-yellow-400 font-black text-xl">
-                  {currentTurnPlayer.player_name}'s Turn
-                </p>
-              </div>
-              <p className="text-yellow-300 text-sm">Waiting for their move...</p>
-            </div>
-          </div>
-        )}
+        <div className="h-4" />
 
         {/* Bluff/Action Banner */}
         {canCallBluff && (callBluffContextAction || pendingBlocks.length > 0) && (
-          <div className="bg-gradient-to-r from-red-500/20 to-pink-500/20 border-4 border-red-500 rounded-3xl p-8 mb-6 shadow-2xl relative overflow-hidden">
-            <div className="absolute inset-0 bg-gradient-to-r from-red-500/10 to-pink-500/10"></div>
+          <div className="bg-slate-900/85 backdrop-blur-xl border border-cyan-300/35 rounded-2xl p-3 md:p-4 mb-4 md:mb-6 shadow-[0_0_30px_rgba(56,189,248,0.18)] relative overflow-hidden">
+            <div className="absolute inset-0 bg-gradient-to-r from-cyan-500/10 via-blue-500/10 to-fuchsia-500/10"></div>
             <div className="relative z-10">
-              <div className="flex items-center gap-4 mb-6">
-                <div className="w-12 h-12 bg-red-500 rounded-2xl flex items-center justify-center shadow-lg">
-                  <AlertTriangle className="w-8 h-8 text-white" />
+              <div className="flex items-center gap-3 md:gap-4 mb-3 md:mb-4">
+                <div className="w-8 h-8 bg-cyan-400/30 border border-cyan-300/50 rounded-xl flex items-center justify-center shadow-lg">
+                  <AlertTriangle className="w-5 h-5 text-white" />
                 </div>
-                <div className="flex-1">
+                <div className="min-w-0">
                   {callBluffContextAction && (
                     <>
-                      <p className="text-red-400 font-black text-xl mb-2">
+                      <p className="text-red-400 font-black text-base md:text-xl mb-2">
                         {callBluffContextAction.type === 'steal'
                           ? `${players.find(p => p.id === callBluffContextAction.playerId)?.player_name} (Rebel) stole your cards!`
                           : `${players.find(p => p.id === callBluffContextAction.playerId)?.player_name} claims to have ${CARDS[callBluffContextAction.claimedCard as CardType]?.name ?? callBluffContextAction.claimedCard ?? 'a card'}`
                         }
                       </p>
-                      <p className="text-slate-300 text-lg font-semibold">
+                      <p className="text-slate-300 text-sm md:text-lg font-semibold">
                         {callBluffContextAction.type === 'steal' || callBluffContextAction.type === 'invest' || callBluffContextAction.type === 'insurance' || callBluffContextAction.type === 'lawsuit'
                           ? "Do you want to call their bluff?"
                           : "Choose your response:"
@@ -1137,16 +1165,16 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                   )}
                   {pendingBlocks.length > 0 && (
                     <>
-                      <p className="text-red-400 font-black text-xl mb-2">
+                      <p className="text-red-400 font-black text-base md:text-xl mb-2">
                         Players blocked your action! You can call their bluff or ignore:
                       </p>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
                         {pendingTaxBlocks.map((block, idx) => (
-                          <div key={`tax-${idx}`} className="bg-gradient-to-r from-slate-700 to-slate-800 rounded-2xl p-4 border-2 border-slate-600 shadow-lg">
+                          <div key={`tax-${idx}`} className="bg-slate-900/70 rounded-xl p-3 border border-cyan-300/25 shadow-lg">
                             <p className="text-slate-200 font-bold mb-3">
                               {players.find(p => p.id === block.playerId)?.player_name} blocked your tax
                             </p>
-                            <div className="flex gap-3">
+                            <div className="flex flex-col sm:flex-row gap-2">
                               <button
                                 onClick={() => {
                                   onAction({
@@ -1158,7 +1186,7 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                                     taxerId: block.taxerId
                                   });
                                 }}
-                                className="flex-1 py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                                className="flex-1 py-2.5 bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white font-black rounded-lg border border-red-300/40 transition-all shadow-[0_8px_24px_rgba(239,68,68,0.35)]"
                               >
                                 CALL BLUFF
                               </button>
@@ -1172,7 +1200,7 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                                     taxerId: block.taxerId
                                   });
                                 }}
-                                className="flex-1 py-3 bg-gradient-to-r from-slate-600 to-slate-700 hover:from-slate-500 hover:to-slate-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                                className="flex-1 py-2.5 bg-slate-700/90 hover:bg-slate-600 text-white font-black rounded-lg border border-slate-500 transition-all"
                               >
                                 IGNORE
                               </button>
@@ -1180,11 +1208,11 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                           </div>
                         ))}
                         {pendingStealBlocks.map((block, idx) => (
-                          <div key={`steal-${idx}`} className="bg-gradient-to-r from-slate-700 to-slate-800 rounded-2xl p-4 border-2 border-slate-600 shadow-lg">
+                          <div key={`steal-${idx}`} className="bg-slate-900/70 rounded-xl p-3 border border-cyan-300/25 shadow-lg">
                             <p className="text-slate-200 font-bold mb-3">
                               {players.find(p => p.id === block.playerId)?.player_name} blocked your steal
                             </p>
-                            <div className="flex gap-3">
+                            <div className="flex flex-col sm:flex-row gap-2">
                               <button
                                 onClick={() => {
                                   onAction({
@@ -1195,7 +1223,7 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                                     context: 'block_steal'
                                   });
                                 }}
-                                className="flex-1 py-3 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                                className="flex-1 py-2.5 bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white font-black rounded-lg border border-red-300/40 transition-all shadow-[0_8px_24px_rgba(239,68,68,0.35)]"
                               >
                                 CALL BLUFF
                               </button>
@@ -1208,7 +1236,7 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                                     context: 'block_steal'
                                   });
                                 }}
-                                className="flex-1 py-3 bg-gradient-to-r from-slate-600 to-slate-700 hover:from-slate-500 hover:to-slate-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                                className="flex-1 py-2.5 bg-slate-700/90 hover:bg-slate-600 text-white font-black rounded-lg border border-slate-500 transition-all"
                               >
                                 IGNORE
                               </button>
@@ -1222,16 +1250,16 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
               </div>
 
               {callBluffContextAction && callBluffContextAction.type === 'lawsuit' ? (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 md:gap-3">
                   <button
                     onClick={() => setShowBluffModal(true)}
-                    className="py-4 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                    className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all"
                   >
                     CALL BLUFF
                   </button>
                   <button
                     onClick={handleIgnoreLawsuit}
-                    className="py-4 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                    className="w-full py-2.5 px-3 rounded-lg border border-emerald-300/45 bg-emerald-500/15 hover:bg-emerald-400/25 text-emerald-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_18px_rgba(16,185,129,0.2)] transition-all"
                   >
                     ACCEPT LAWSUIT
                   </button>
@@ -1242,71 +1270,73 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                     Bluff window ended
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <button
-                      onClick={() => {
-                        setStealBluffMinimized(true);
-                        setShowBluffModal(true);
-                      }}
-                      className="py-4 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
-                    >
-                      CALL BLUFF
-                    </button>
-                    <button
-                      onClick={() => handleAcceptSteal()}
-                      className="py-4 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
-                    >
-                      ACCEPT THEFT
-                    </button>
+                  <div className="flex justify-end">
+                    <div className="w-full md:w-[380px] grid grid-cols-1 sm:grid-cols-2 gap-2 md:gap-3">
+                      <button
+                        onClick={() => {
+                          setStealBluffMinimized(true);
+                          setShowBluffModal(true);
+                        }}
+                        className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all"
+                      >
+                        CALL BLUFF
+                      </button>
+                      <button
+                        onClick={() => handleAcceptSteal()}
+                        className="w-full py-2.5 px-3 rounded-lg border border-emerald-300/45 bg-emerald-500/15 hover:bg-emerald-400/25 text-emerald-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_18px_rgba(16,185,129,0.2)] transition-all"
+                      >
+                        ACCEPT THEFT
+                      </button>
+                    </div>
                   </div>
                 )
               ) : callBluffContextAction && callBluffContextAction.type === 'tax' ? (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="mt-1 grid grid-cols-1 sm:grid-cols-3 gap-2 md:gap-3">
                   <button
                     onClick={() => handleBlockTax()}
-                    className="py-4 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-500 hover:to-blue-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                    className="w-full py-2.5 px-3 rounded-lg border border-cyan-300/45 bg-cyan-500/15 hover:bg-cyan-400/25 text-cyan-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_18px_rgba(34,211,238,0.2)] transition-all"
                   >
                     BLOCK SHARK
                   </button>
                   <button
                     onClick={() => handlePayTax()}
-                    className="py-4 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                    className="w-full py-2.5 px-3 rounded-lg border border-emerald-300/45 bg-emerald-500/15 hover:bg-emerald-400/25 text-emerald-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_18px_rgba(16,185,129,0.2)] transition-all"
                   >
                     PAY TAX
                   </button>
                   <button
                     onClick={() => setShowBluffModal(true)}
-                    className="py-4 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                    className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all"
                   >
                     CALL BLUFF
                   </button>
                 </div>
               ) : callBluffContextAction && callBluffContextAction.type === 'invest' ? (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 md:gap-3">
                   <button
                     onClick={() => setShowBluffModal(true)}
-                    className="py-4 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                    className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all"
                   >
                     CALL BLUFF
                   </button>
                   <button
                     onClick={handleIgnoreInvest}
-                    className="py-4 bg-gradient-to-r from-slate-600 to-slate-700 hover:from-slate-500 hover:to-slate-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                    className="py-2.5 bg-slate-700/90 hover:bg-slate-600 text-white font-black rounded-lg border border-slate-500 transition-all"
                   >
                     IGNORE
                   </button>
                 </div>
               ) : callBluffContextAction && callBluffContextAction.type === 'insurance' ? (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 md:gap-3">
                   <button
                     onClick={() => setShowBluffModal(true)}
-                    className="py-4 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                    className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all"
                   >
                     CALL BLUFF
                   </button>
                   <button
                     onClick={handleIgnoreInsurance}
-                    className="py-4 bg-gradient-to-r from-slate-600 to-slate-700 hover:from-slate-500 hover:to-slate-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
+                    className="py-2.5 bg-slate-700/90 hover:bg-slate-600 text-white font-black rounded-lg border border-slate-500 transition-all"
                   >
                     IGNORE
                   </button>
@@ -1320,12 +1350,12 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                 const myResponse =
                   lastTaxIndex !== -1
                     ? phaseActions.slice(lastTaxIndex + 1).find(
-                        (a) =>
-                          a.playerId === currentPlayer.id &&
-                          (a.type === 'block_tax' ||
-                            a.type === 'pay_tax' ||
-                            (a.type === 'call_bluff' && (a.context === 'tax' || a.context === 'block_tax')))
-                      )
+                      (a) =>
+                        a.playerId === currentPlayer.id &&
+                        (a.type === 'block_tax' ||
+                          a.type === 'pay_tax' ||
+                          (a.type === 'call_bluff' && (a.context === 'tax' || a.context === 'block_tax')))
+                    )
                     : null;
 
                 if (taxedByLatest && myResponse) {
@@ -1333,12 +1363,12 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                     myResponse.type === 'block_tax'
                       ? 'You blocked the tax.'
                       : myResponse.type === 'pay_tax'
-                      ? `You paid $${myResponse.amount ?? 25}.`
-                      : myResponse.type === 'call_bluff' && myResponse.context === 'tax'
-                      ? 'You called the attacker\'s bluff.'
-                      : myResponse.type === 'call_bluff' && myResponse.context === 'block_tax'
-                      ? 'You called the blocker\'s bluff.'
-                      : 'Response recorded.';
+                        ? `You paid $${myResponse.amount ?? 25}.`
+                        : myResponse.type === 'call_bluff' && myResponse.context === 'tax'
+                          ? 'You called the attacker\'s bluff.'
+                          : myResponse.type === 'call_bluff' && myResponse.context === 'block_tax'
+                            ? 'You called the blocker\'s bluff.'
+                            : 'Response recorded.';
 
                   return (
                     <div className="text-slate-400 text-sm text-center bg-slate-700/50 rounded-xl p-3">
@@ -1353,28 +1383,17 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
         )}
 
         {/* Poker Table Layout */}
-        <div className="relative w-full h-96 md:h-[600px] mt-12 mb-14">
+        <div className="relative flex-1 min-h-[250px] sm:min-h-[320px] md:min-h-[460px] flex items-center justify-center w-full mt-1 md:mt-2 mb-2 md:mb-4">
+          <div className="relative w-full max-w-6xl h-[240px] sm:h-[320px] md:h-[500px] lg:h-[560px] mx-auto">
           {/* Table Surface */}
-          <div className="absolute inset-0 bg-gradient-to-br from-green-800 to-green-900 rounded-full border-8 border-amber-700 shadow-2xl">
-            <div className="absolute inset-4 bg-gradient-to-br from-green-700 to-green-800 rounded-full border-4 border-amber-600"></div>
-            {/* Center Pot/Status */}
-            <div className="absolute inset-0 flex items-center justify-center">
-              <div className="bg-slate-800/90 rounded-2xl p-2 md:p-4 border-2 border-slate-600 shadow-lg">
-                <p className="text-white font-bold text-center text-sm md:text-base">{getPhaseDisplay()}</p>
-                {room.status === 'finished' && winnerPlayerName && (
-                  <p className="text-yellow-400 font-semibold text-center mt-1 md:mt-2 text-sm">🏆 {winnerPlayerName}</p>
-                )}
-              </div>
-            </div>
-          </div>
-
+          <div className="absolute inset-[-8px] md:inset-[-12px] rounded-[138px] sm:rounded-[173px] md:rounded-[213px] border-2 border-cyan-300/55 shadow-[0_0_28px_rgba(34,211,238,0.55),0_0_55px_rgba(56,189,248,0.35)] pointer-events-none" />
           {/* Player Seats */}
           {activePlayers.map((player, idx) => {
             const totalPlayers = activePlayers.length;
             const currentPlayerIndex = activePlayers.findIndex(p => p.id === currentPlayer.id);
             const relativeIndex = (idx - currentPlayerIndex + totalPlayers) % totalPlayers;
             const angle = (relativeIndex / totalPlayers) * 360 - 180; // Start from bottom
-            const radius = window.innerWidth < 768 ? 150 : 250; // Responsive radius
+            const radius = viewportWidth < 640 ? 114 : viewportWidth < 768 ? 144 : viewportWidth < 1024 ? 210 : 258;
             const x = Math.sin((angle * Math.PI) / 180) * radius;
             const y = -Math.cos((angle * Math.PI) / 180) * radius;
 
@@ -1389,14 +1408,14 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
               >
                 <div
                   className={`
-                    bg-gradient-to-br from-slate-800 to-slate-900 rounded-2xl p-4 border-4 shadow-2xl min-w-[200px]
+                    bg-slate-950/95 backdrop-blur-md rounded-xl md:rounded-2xl p-2.5 md:p-3 border shadow-2xl min-w-[130px] sm:min-w-[150px] md:min-w-[176px]
                     ${player.id === currentPlayer.id
-                      ? 'border-emerald-500 shadow-emerald-500/20'
+                      ? 'border-cyan-300 shadow-cyan-400/30'
                       : room.current_phase?.currentPlayerIndex === idx && currentPhase !== 'duel'
-                      ? 'border-yellow-500 shadow-yellow-500/20'
-                      : 'border-slate-600 shadow-slate-600/10'
+                        ? 'border-orange-300 shadow-orange-300/30'
+                        : 'border-slate-700 shadow-slate-900/20'
                     }
-                    hover:shadow-xl transition-all duration-300 transform hover:scale-105
+                    hover:shadow-xl transition-all duration-300 transform md:hover:scale-105
                     relative overflow-hidden
                   `}
                 >
@@ -1404,27 +1423,26 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
                   <div className="relative z-10">
                     <div className="flex items-center justify-between mb-2">
                       <div className="flex items-center gap-2">
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center font-black text-white text-sm shadow-lg ${
-                          player.id === currentPlayer.id
-                            ? 'bg-gradient-to-br from-emerald-500 to-emerald-700'
-                            : 'bg-gradient-to-br from-slate-600 to-slate-800'
-                        }`}>
+                        <div className={`w-7 h-7 md:w-8 md:h-8 rounded-full flex items-center justify-center font-black text-white text-[11px] md:text-sm shadow-lg ${player.id === currentPlayer.id
+                            ? 'bg-gradient-to-br from-cyan-300 to-cyan-500 text-slate-950'
+                            : 'bg-gradient-to-br from-slate-500 to-slate-700'
+                          }`}>
                           {idx + 1}
                         </div>
-                        <div>
-                          <div className="font-bold text-white text-sm">{player.player_name}</div>
+                        <div className="min-w-0">
+                          <div className="font-bold text-white text-xs md:text-sm leading-tight">{player.player_name}</div>
                           {player.id === currentPlayer.id && (
-                            <span className="text-xs text-emerald-400 font-semibold bg-emerald-500/20 px-1 py-0.5 rounded-full">YOU</span>
+                            <span className="text-[10px] text-cyan-100 font-semibold bg-cyan-400/25 px-1 py-0.5 rounded-full">YOU</span>
                           )}
                         </div>
                       </div>
-                      <div className="text-right">
-                        <div className="text-lg font-black text-yellow-400">${player.money}</div>
-                        <div className="text-xs text-slate-300">{player.cards?.length || 0} cards</div>
+                      <div className="flex flex-col items-end gap-1.5">
+                        <div className="text-sm md:text-base font-black text-orange-300">${player.money}</div>
+                        <div className="text-[10px] md:text-xs text-slate-300 uppercase tracking-[0.12em]">{player.cards?.length || 0} cards</div>
                       </div>
                     </div>
 
-                    <div className="space-y-1 text-xs">
+                    <div className="space-y-1 text-[10px] md:text-xs">
                       {player.insurance_amount > 0 && (
                         <div className="flex items-center gap-1 bg-blue-500/10 border border-blue-500/30 rounded p-1">
                           <Shield className="w-3 h-3 text-blue-400" />
@@ -1473,267 +1491,386 @@ const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
               </div>
             );
           })}
-        </div>
-
-        <div className="bg-gradient-to-br from-slate-800 to-slate-900 rounded-3xl shadow-2xl p-8 border-4 border-slate-600 relative overflow-hidden">
-          <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/5 to-blue-500/5"></div>
-          <div className="relative z-10">
-            <h2 className="text-2xl font-black text-white mb-6 flex items-center gap-3">
-              <div className="w-10 h-10 bg-gradient-to-br from-emerald-600 to-emerald-800 rounded-2xl flex items-center justify-center shadow-lg">
-                <span className="text-white font-black">🃏</span>
-              </div>
-              YOUR HAND
-              {isMyTurn && currentPhase !== 'duel' && currentPhase !== 'finished' && (
-                <span className="text-sm bg-gradient-to-r from-yellow-500 to-orange-500 text-slate-900 px-4 py-2 rounded-2xl font-black animate-pulse shadow-lg">
-                  ⚡ YOUR TURN - CLAIM A CARD
-                </span>
-              )}
-            </h2>
-
-          <div className="flex flex-wrap gap-4 justify-center">
-            {currentPlayer.cards && currentPlayer.cards.length > 0 ? (
-              currentPlayer.cards.map((card, idx) => (
-                <GameCard
-                  key={idx}
-                  card={card}
-                  isSelected={claimedCard === card}
-                  onClick={() =>
-                    currentPhase === 'duel'
-                      ? handleDuelCardSelect(card)
-                      : handleClaimCard(card)
-                  }
-                  disabled={
-                    (currentPhase !== 'duel' && !isMyTurn) ||
-                    (currentPhase === 'duel' && !room.current_phase?.duel_pairs?.some((pair: string[]) => pair.includes(currentPlayer.id))) ||
-                    (currentPhase !== 'duel' && isMyTurn && (showTaxResponse || canCallBluff)) ||
-                    currentPhase === 'finished'
-                  }
-                  size="large"
-                />
-              ))
-            ) : (
-              <p className="text-slate-400">No cards in hand</p>
-            )}
-          </div>
-
-          {currentPhase === 'duel' && room.current_phase?.duel_pairs?.some((pair: string[]) => pair.includes(currentPlayer.id)) && (selectedDuelCard || duelCardConfirmed) && (
-            <div className="mt-6 p-4 bg-slate-800 rounded-lg border border-slate-600">
-              {!duelCardConfirmed ? (
-                <div className="text-center">
-                  <p className="text-white mb-4">
-                    Selected: {selectedDuelCard} ({CARDS[selectedDuelCard!].name})
-                  </p>
-                  <button
-                    onClick={handleDuelCardConfirm}
-                    className="px-6 py-3 bg-green-600 hover:bg-green-500 text-white font-bold rounded-lg transition-all"
-                  >
-                    CONFIRM CARD
-                  </button>
-                </div>
-              ) : (
-                <div className="text-center">
-                  <p className="text-green-400 font-bold">
-                    ✓ Card confirmed! Waiting for other players...
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
-
-           <div className="mt-8">
-             <h3 className="text-slate-300 text-lg font-bold mb-4 text-center">
-               CLAIM ANY CARD (BLUFF ALLOWED)
-             </h3>
-             <div className="flex flex-wrap gap-4 justify-center">
-               {(['K','Q','J','A','7','4'] as CardType[]).map((type) => (
-                 <GameCard
-                   key={type}
-                   card={type}
-                   isSelected={claimedCard === type}
-                   onClick={() => handleClaimCard(type)}
-                   disabled={
-                     !isMyTurn ||
-                     currentPhase === 'duel' ||
-                     showTaxResponse ||
-                     canCallBluff ||
-                     currentPhase === 'finished'
-                   }
-                   size="medium"
-                 />
-               ))}
-             </div>
-           </div>
-
-           {isMyTurn && currentPhase !== 'duel' && currentPhase !== 'finished' && !showTaxResponse && !canCallBluff && (
-             <div className="mt-6 text-center">
-               <button
-                 onClick={() => onAction({ type: 'chicken_out', playerId: currentPlayer.id })}
-                 className="px-8 py-3 bg-gradient-to-r from-yellow-600 to-yellow-700 hover:from-yellow-500 hover:to-yellow-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
-               >
-                 CHICKEN OUT (+$25)
-               </button>
-             </div>
-           )}
-         </div>
-       </div>
-      </div>
-
-      {renderActionModal()}
-
-      {/* Card Selection Modal for Rebel */}
-      {showCardSelection && (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
-          <div className="bg-gradient-to-br from-slate-800 to-slate-900 rounded-3xl p-8 max-w-3xl w-full border-4 border-orange-500 shadow-2xl relative overflow-hidden">
-            <div className="absolute inset-0 bg-gradient-to-br from-orange-500/10 to-yellow-500/10"></div>
-            <div className="relative z-10">
-              <h3 className="text-3xl font-black text-white mb-6 flex items-center gap-3">
-                <div className="w-12 h-12 bg-orange-500 rounded-2xl flex items-center justify-center shadow-lg">
-                  <AlertTriangle className="w-8 h-8 text-white" />
-                </div>
-                CHOOSE CARDS TO KEEP
-              </h3>
-              <p className="text-slate-300 text-lg mb-6">
-                Choose exactly 2 cards to keep from combined hands.
-              </p>
-
-              <div className="grid grid-cols-3 gap-4 mb-8 max-h-80 overflow-y-auto">
-                {availableCards.map((card, idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => handleCardSelection(idx)}
-                    className={`p-4 rounded-2xl border-4 transition-all transform hover:scale-105 shadow-lg ${
-                      selectedCardIndices.includes(idx)
-                        ? 'border-orange-500 bg-gradient-to-br from-orange-500/20 to-yellow-500/20 shadow-orange-500/20'
-                        : 'border-slate-600 bg-gradient-to-br from-slate-700 to-slate-800 hover:border-orange-400'
-                    }`}
-                  >
-                    <div className="text-center">
-                      <div className="text-3xl mb-2">{getCardIcon(card)}</div>
-                      <div className="text-white font-bold text-lg">{CARDS[card].name}</div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex justify-between items-center mb-6 p-4 bg-slate-700/50 rounded-2xl">
-                <div className="text-orange-400 font-black text-xl">
-                  Selected: {selectedCardIndices.length}/2
-                </div>
-                <div className="text-slate-300 text-sm font-semibold">
-                  You keep 2; the rest are discarded.
-                </div>
-              </div>
-
-              <div className="space-y-4">
-                <button
-                  onClick={() => {
-                    console.log('Confirm clicked:', { selectedCount: selectedCardIndices.length, stealTargetPlayer, stealClaimedCard });
-                    confirmCardSelection();
-                  }}
-                  disabled={selectedCardIndices.length !== 2}
-                  className="w-full py-4 bg-gradient-to-r from-orange-600 to-orange-700 hover:from-orange-500 hover:to-orange-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
-                >
-                  CONFIRM SELECTION ({selectedCardIndices.length}/2)
-                </button>
-              </div>
-            </div>
           </div>
         </div>
-      )}
 
-      {/* Card Loss Selection Modal */}
-      {showCardLossSelection && (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
-          <div className="bg-gradient-to-br from-slate-800 to-slate-900 rounded-3xl p-8 max-w-3xl w-full border-4 border-red-500 shadow-2xl relative overflow-hidden">
-            <div className="absolute inset-0 bg-gradient-to-br from-red-500/10 to-pink-500/10"></div>
-            <div className="relative z-10">
-              <h3 className="text-3xl font-black text-white mb-6 flex items-center gap-3">
-                <div className="w-12 h-12 bg-red-500 rounded-2xl flex items-center justify-center shadow-lg">
-                  <AlertTriangle className="w-8 h-8 text-white" />
-                </div>
-                CHOOSE CARD TO LOSE
-              </h3>
-              <p className="text-slate-300 text-lg mb-6">
-                {cardLossContext?.callerName} called your bluff! You must lose a card as penalty.
-              </p>
 
-              <div className="grid grid-cols-3 gap-4 mb-8 max-h-80 overflow-y-auto">
-                {currentPlayer.cards.map((card, idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => {
-                      // Remove the selected card from player's hand
-                      const updatedCards = currentPlayer.cards.filter((_, i) => i !== idx);
-                      supabase
-                        .from('players')
-                        .update({ cards: updatedCards })
-                        .eq('id', currentPlayer.id);
-
-                      setShowCardLossSelection(false);
-                      setCardLossContext(null);
-                    }}
-                    className="p-4 rounded-2xl border-4 border-red-500 bg-gradient-to-br from-red-500/20 to-pink-500/20 hover:border-red-400 transition-all transform hover:scale-105 shadow-lg"
-                  >
-                    <div className="text-center">
-                      <div className="text-3xl mb-2">{getCardIcon(card)}</div>
-                      <div className="text-white font-bold text-lg">{CARDS[card].name}</div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-
-              <div className="text-red-400 font-black text-center text-xl bg-red-500/10 border border-red-500/30 rounded-2xl p-4">
-                Click a card to lose it as penalty
-              </div>
-            </div>
+        <aside className="hidden lg:flex fixed right-0 top-0 h-full w-80 bg-slate-900/40 backdrop-blur-2xl border-l border-slate-800/30 flex-col z-40 shadow-[-10px_0_30px_rgba(0,0,0,0.5)]">
+          <div className="p-6 border-b border-slate-700/30">
+            <div className="text-lg font-bold text-cyan-300">Game Log</div>
+            <div className="text-[10px] text-slate-500 font-semibold uppercase tracking-widest">Room: #{room.code}</div>
           </div>
-        </div>
-      )}
-
-      {showBluffModal && (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
-          <div className="bg-gradient-to-br from-slate-800 to-slate-900 rounded-3xl p-8 max-w-md w-full border-4 border-red-500 shadow-2xl relative overflow-hidden">
-            <div className="absolute inset-0 bg-gradient-to-br from-red-500/10 to-pink-500/10"></div>
-            <div className="relative z-10">
-              <h3 className="text-3xl font-black text-white mb-6 flex items-center gap-3">
-                <div className="w-12 h-12 bg-red-500 rounded-2xl flex items-center justify-center shadow-lg">
-                  <AlertTriangle className="w-8 h-8 text-white" />
+          <div className="flex-1 overflow-y-auto p-6 space-y-2.5">
+            {[...phaseActions].slice(-8).reverse().map((action: any, idx: number) => (
+              <div key={`${action.type}-${idx}`} className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <div className="w-2 h-2 rounded-full bg-cyan-300 shrink-0 shadow-[0_0_8px_#81ecff]" />
+                  <span className={`inline-block text-[9px] font-black px-2 py-0.5 rounded-full tracking-[0.08em] ${
+                    getActionPhaseLabel(action) === 'DUEL'
+                      ? 'text-fuchsia-100 bg-fuchsia-500/25 border border-fuchsia-300/35'
+                      : getActionPhaseLabel(action) === 'TRANSACTION 2'
+                        ? 'text-cyan-100 bg-cyan-500/20 border border-cyan-300/35'
+                        : 'text-orange-100 bg-orange-500/20 border border-orange-300/35'
+                  }`}>
+                    {getActionPhaseLabel(action)}
+                  </span>
                 </div>
-                CALL BLUFF?
-              </h3>
-              <p className="text-slate-300 text-lg mb-6">
-                Are you sure you want to call {pendingAction ? players.find(p => p.id === pendingAction.playerId)?.player_name : callBluffContextAction ? players.find(p => p.id === callBluffContextAction.playerId)?.player_name : 'Unknown'}'s bluff?
-              </p>
-              <div className="bg-gradient-to-r from-red-500/20 to-pink-500/20 border-2 border-red-500/50 rounded-2xl p-4 mb-8 shadow-lg">
-                <div className="flex items-center gap-3 mb-2">
-                  <div className="w-6 h-6 bg-red-500 rounded-lg flex items-center justify-center">
-                    <span className="text-white font-black text-xs">⚠️</span>
-                  </div>
-                  <p className="text-red-400 text-lg font-bold">WARNING:</p>
-                </div>
-                <p className="text-slate-300 text-sm">
-                  If you're wrong, insured funds are unsecured first, then you pay $100.
-                  If you still can't pay, you must lose a card.
+                <p className="mt-1 pl-4 text-xs text-slate-300 leading-relaxed capitalize">
+                  <span className="text-cyan-200 font-bold">{players.find((p) => p.id === action.playerId)?.player_name || 'System'}</span>{' '}
+                  {getActionSummary(action)}
                 </p>
               </div>
-              <div className="space-y-4">
-                <button
-                  onClick={handleCallBluff}
-                  className="w-full py-4 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
-                >
-                  YES, CALL BLUFF
-                </button>
-                <button
-                  onClick={() => setShowBluffModal(false)}
-                  className="w-full py-3 bg-gradient-to-r from-slate-700 to-slate-800 hover:from-slate-600 hover:to-slate-700 text-white font-bold rounded-xl transition-all transform hover:scale-105 shadow-lg"
-                >
-                  CANCEL
-                </button>
+            ))}
+            {phaseActions.length === 0 && (
+              <p className="text-xs text-slate-500">No actions yet.</p>
+            )}
+          </div>
+        </aside>
+        <div className="fixed bottom-0 left-0 right-0 lg:right-80 z-40 bg-slate-950/92 backdrop-blur-xl border-t border-cyan-400/20 px-4 md:px-6 pb-4 pt-3 shadow-[0_-10px_40px_rgba(0,0,0,0.8)]">
+          <div className="absolute inset-0 bg-gradient-to-br from-cyan-400/5 to-fuchsia-500/5 pointer-events-none"></div>
+          <div className="relative z-10 max-w-5xl mx-auto">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-sm md:text-base font-black text-cyan-100 tracking-[0.16em] uppercase">Your Hand</h2>
+              <button
+                onClick={() => setIsHandCollapsed((prev) => !prev)}
+                className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-cyan-300/40 bg-slate-900/70 text-cyan-100 text-xs font-bold uppercase tracking-[0.12em]"
+              >
+                {isHandCollapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                {isHandCollapsed ? 'Expand' : 'Collapse'}
+              </button>
+            </div>
+
+            {!isHandCollapsed && (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-3 mb-3">
+                  <button
+                    onClick={() => setHandMode('claim')}
+                    disabled={currentPhase === 'finished'}
+                    className={`flex items-center justify-center py-2 rounded-lg font-black uppercase text-[11px] tracking-[0.12em] border transition-all ${handMode === 'claim'
+                        ? 'bg-cyan-300 text-slate-950 border-cyan-300'
+                        : 'bg-slate-800 text-slate-200 border-slate-600'
+                      } disabled:opacity-50 disabled:cursor-not-allowed`}
+                  >
+                    Claim Cards
+                  </button>
+                  <button
+                    onClick={() => setHandMode('bluff')}
+                    disabled={currentPhase === 'finished'}
+                    className={`flex items-center justify-center py-2 rounded-lg font-black uppercase text-[11px] tracking-[0.12em] border transition-all ${handMode === 'bluff'
+                        ? 'bg-orange-300 text-slate-950 border-orange-300'
+                        : 'bg-slate-800 text-slate-200 border-slate-600'
+                      } disabled:opacity-50 disabled:cursor-not-allowed`}
+                  >
+                    Bluff Cards
+                  </button>
+                  <button
+                    onClick={() => setShowBluffModal(true)}
+                    disabled={!canCallBluff}
+                    className="flex items-center justify-center bg-slate-800 text-slate-200 py-2 rounded-lg font-black uppercase text-[11px] tracking-[0.12em] border border-slate-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    Call Bluff
+                  </button>
+                  <button
+                    onClick={() => onAction({ type: 'chicken_out', playerId: currentPlayer.id })}
+                    disabled={!canUseHandActions}
+                    className="flex items-center justify-center bg-slate-800 text-slate-200 py-2 rounded-lg font-black uppercase text-[11px] tracking-[0.12em] border border-slate-600 hover:border-yellow-400 hover:text-yellow-300 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    Chicken Out
+                  </button>
+                </div>
+
+                <div className="relative h-1 w-full bg-slate-800 rounded-full overflow-hidden mb-2">
+                  <div className="absolute left-0 top-0 h-full w-[65%] bg-gradient-to-r from-cyan-300 via-cyan-400 to-orange-300 shadow-[0_0_10px_#81ecff]" />
+                </div>
+
+                <div className="flex justify-between mb-3">
+                  <span className="text-[10px] font-black text-cyan-300 uppercase tracking-[0.2em]">{isMyTurn ? 'Decision Required' : 'Standby'}</span>
+                  <span className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">{currentPhase}</span>
+                </div>
+
+                <div className="mb-2 text-center text-xs font-bold text-slate-300 uppercase tracking-[0.14em]">
+                  {currentPhase === 'duel'
+                    ? 'Select Duel Card'
+                    : handMode === 'claim'
+                      ? 'Claim View (First 2 Cards)'
+                      : 'Bluff View (Remaining Cards)'}
+                </div>
+
+                <div className="mt-2 flex flex-col md:flex-row md:items-start md:justify-center gap-3 md:gap-4">
+                  <div className="flex-1">
+                    <div className="flex flex-wrap gap-3 justify-center md:justify-start perspective-1000">
+                      {handCardsToShow.length > 0 ? (
+                        handCardsToShow.map((card, idx) => (
+                          <GameCard
+                            key={`${card}-${idx}`}
+                            card={card}
+                            isSelected={claimedCard === card}
+                            onClick={() => (currentPhase === 'duel' ? handleDuelCardSelect(card) : handleClaimCard(card))}
+                            disabled={
+                              (currentPhase !== 'duel' && !canUseHandActions) ||
+                              (currentPhase === 'duel' && !room.current_phase?.duel_pairs?.some((pair: string[]) => pair.includes(currentPlayer.id))) ||
+                              currentPhase === 'finished'
+                            }
+                            size="medium"
+                          />
+                        ))
+                      ) : (
+                        <p className="text-slate-400 text-sm">
+                          {handMode === 'bluff' ? 'No extra cards available in bluff view.' : 'No cards in hand'}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {currentPhase === 'duel' && room.current_phase?.duel_pairs?.some((pair: string[]) => pair.includes(currentPlayer.id)) && (selectedDuelCard || duelCardConfirmed) && (
+                    <div className="w-full md:w-[280px] md:shrink-0 p-3 rounded-xl border border-cyan-300/35 bg-gradient-to-br from-slate-900/90 to-slate-800/90 shadow-[0_0_16px_rgba(34,211,238,0.18)]">
+                      {!duelCardConfirmed ? (
+                        <div className="text-center md:text-left">
+                          <p className="text-[10px] uppercase tracking-[0.12em] font-black text-cyan-300 mb-1">Duel Selection</p>
+                          <p className="text-slate-100 mb-3 text-sm font-semibold">
+                            {selectedDuelCard} ({CARDS[selectedDuelCard!].name})
+                          </p>
+                          <button
+                            onClick={handleDuelCardConfirm}
+                            className="w-full px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black uppercase tracking-[0.08em] rounded-lg transition-all text-xs"
+                          >
+                            Confirm Duel Card
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="text-center md:text-left">
+                          <p className="text-[10px] uppercase tracking-[0.12em] font-black text-emerald-300 mb-1">Duel Locked</p>
+                          <p className="text-emerald-200 font-bold text-sm">Card confirmed. Waiting for other players...</p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {isHandCollapsed && (
+              <div className="mt-2 text-xs text-slate-400 text-center">
+                {isMyTurn ? 'Expand hand panel to play your move.' : `Waiting for ${currentTurnPlayer?.player_name || 'other players'}...`}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {renderActionModal()}
+
+        {/* Card Selection Modal for Rebel */}
+        {showCardSelection && (
+          <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-3">
+            <div className="bg-gradient-to-br from-slate-900/95 via-slate-900 to-slate-950 rounded-2xl p-4 md:p-5 max-w-2xl w-full border border-cyan-300/40 shadow-[0_20px_55px_rgba(0,0,0,0.65)] relative overflow-hidden">
+              <div className="absolute inset-0 bg-gradient-to-br from-cyan-500/10 via-blue-500/10 to-fuchsia-500/10"></div>
+              <div className="relative z-10">
+                <h3 className="text-xl md:text-2xl font-black text-white mb-3 flex items-center gap-2.5">
+                  <div className="w-8 h-8 bg-cyan-400/25 border border-cyan-300/50 rounded-xl flex items-center justify-center shadow-lg">
+                    <AlertTriangle className="w-5 h-5 text-white" />
+                  </div>
+                  CHOOSE CARDS TO KEEP
+                </h3>
+                <p className="text-slate-300 text-sm mb-3">
+                  Choose exactly 2 cards to keep from combined hands.
+                </p>
+
+                <div className="grid grid-cols-3 gap-4 mb-8 max-h-64 overflow-y-auto">
+                  {availableCards.map((card, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => handleCardSelection(idx)}
+                      className={`p-4 rounded-2xl border-4 transition-all transform hover:scale-105 shadow-lg ${selectedCardIndices.includes(idx)
+                          ? 'border-cyan-300 bg-gradient-to-br from-cyan-400/20 to-blue-500/20 shadow-cyan-500/20'
+                          : 'border-slate-600 bg-gradient-to-br from-slate-700 to-slate-800 hover:border-cyan-300'
+                        }`}
+                    >
+                      <div className="text-center">
+                        <div className="text-3xl mb-2">{getCardIcon(card)}</div>
+                        <div className="text-white font-bold text-lg">{CARDS[card].name}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex justify-between items-center mb-6 p-4 bg-slate-700/50 rounded-2xl">
+                  <div className="text-cyan-300 font-black text-xl">
+                    Selected: {selectedCardIndices.length}/2
+                  </div>
+                  <div className="text-slate-300 text-sm font-semibold">
+                    You keep 2; the rest are discarded.
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <button
+                    onClick={() => {
+                      console.log('Confirm clicked:', { selectedCount: selectedCardIndices.length, stealTargetPlayer, stealClaimedCard });
+                      confirmCardSelection();
+                    }}
+                    disabled={selectedCardIndices.length !== 2}
+                    className="w-full py-3 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black rounded-xl border border-cyan-200/40 transition-all shadow-[0_8px_24px_rgba(56,189,248,0.35)]"
+                  >
+                    CONFIRM SELECTION ({selectedCardIndices.length}/2)
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+        {/* Card Loss Selection Modal */}
+        {showCardLossSelection && (
+          <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-3">
+            <div className="bg-gradient-to-br from-slate-900/95 via-slate-900 to-slate-950 rounded-2xl p-4 md:p-5 max-w-2xl w-full border border-rose-300/40 shadow-[0_20px_55px_rgba(0,0,0,0.65)] relative overflow-hidden">
+              <div className="absolute inset-0 bg-gradient-to-br from-rose-500/10 via-red-500/10 to-fuchsia-500/10"></div>
+              <div className="relative z-10">
+                <h3 className="text-xl md:text-2xl font-black text-white mb-3 flex items-center gap-2.5">
+                  <div className="w-8 h-8 bg-cyan-400/30 border border-cyan-300/50 rounded-xl flex items-center justify-center shadow-lg">
+                    <AlertTriangle className="w-5 h-5 text-white" />
+                  </div>
+                  CHOOSE CARD TO LOSE
+                </h3>
+                <p className="text-slate-300 text-sm mb-3">
+                  {cardLossContext?.callerName} called your bluff! You must lose a card as penalty.
+                </p>
+
+                <div className="grid grid-cols-3 gap-4 mb-8 max-h-64 overflow-y-auto">
+                  {currentPlayer.cards.map((card, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => {
+                        // Remove the selected card from player's hand
+                        const updatedCards = currentPlayer.cards.filter((_, i) => i !== idx);
+                        supabase
+                          .from('players')
+                          .update({ cards: updatedCards })
+                          .eq('id', currentPlayer.id);
+
+                        setShowCardLossSelection(false);
+                        setCardLossContext(null);
+                      }}
+                      className="p-4 rounded-2xl border-4 border-red-500 bg-gradient-to-br from-red-500/20 to-pink-500/20 hover:border-red-400 transition-all transform hover:scale-105 shadow-lg"
+                    >
+                      <div className="text-center">
+                        <div className="text-3xl mb-2">{getCardIcon(card)}</div>
+                        <div className="text-white font-bold text-lg">{CARDS[card].name}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="text-rose-300 font-black text-center text-base bg-rose-500/10 border border-rose-300/30 rounded-xl p-3">
+                  Click a card to lose it as penalty
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {showBluffModal && (
+          <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-3">
+            <div className="bg-gradient-to-br from-slate-900/95 via-slate-900 to-slate-950 rounded-2xl p-4 md:p-5 max-w-sm w-full border border-cyan-300/35 shadow-[0_20px_55px_rgba(0,0,0,0.65)] relative overflow-hidden">
+              <div className="absolute inset-0 bg-gradient-to-br from-rose-500/10 via-red-500/10 to-fuchsia-500/10"></div>
+              <div className="relative z-10">
+                <h3 className="text-xl md:text-2xl font-black text-white mb-3 flex items-center gap-2.5">
+                  <div className="w-8 h-8 bg-cyan-400/30 border border-cyan-300/50 rounded-xl flex items-center justify-center shadow-lg">
+                    <AlertTriangle className="w-5 h-5 text-white" />
+                  </div>
+                  CALL BLUFF?
+                </h3>
+                <p className="text-slate-300 text-sm mb-3">
+                  Are you sure you want to call {pendingAction ? players.find(p => p.id === pendingAction.playerId)?.player_name : callBluffContextAction ? players.find(p => p.id === callBluffContextAction.playerId)?.player_name : 'Unknown'}'s bluff?
+                </p>
+                <div className="bg-gradient-to-r from-red-500/20 to-pink-500/20 border-2 border-red-500/50 rounded-xl p-3 mb-4 shadow-lg">
+                  <div className="flex items-center gap-3 mb-2">
+                    <div className="w-6 h-6 bg-red-500 rounded-lg flex items-center justify-center">
+                      <span className="text-white font-black text-xs">!</span>
+                    </div>
+                    <p className="text-rose-300 text-base font-black uppercase tracking-[0.08em]">WARNING:</p>
+                  </div>
+                  <p className="text-slate-300 text-sm">
+                    If you're wrong, insured funds are unsecured first, then you pay $100.
+                    If you still can't pay, you must lose a card.
+                  </p>
+                </div>
+                <div className="space-y-2.5">
+                  <button
+                    onClick={handleCallBluff}
+                    className="w-full py-2.5 bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white font-black rounded-lg border border-red-300/40 transition-all shadow-[0_8px_24px_rgba(239,68,68,0.35)]"
+                  >
+                    YES, CALL BLUFF
+                  </button>
+                  <button
+                    onClick={() => setShowBluffModal(false)}
+                    className="w-full py-2.5 bg-slate-800/90 hover:bg-slate-700 text-slate-100 font-bold rounded-lg border border-slate-500/50 transition-all"
+                  >
+                    CANCEL
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

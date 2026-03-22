@@ -1883,7 +1883,7 @@ function App() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-900 text-white">
+    <div className="h-[100dvh] m-0 p-0 bg-gray-900 text-white">
       {(!gameRoom || !currentPlayer) ? (
         <div className="p-6">Loading game...</div>
       ) : (
@@ -1899,59 +1899,57 @@ function App() {
         />
       )}
 
-      {/* NEW: Duel Result Dialog */}
+            {/* NEW: Duel Result Dialog */}
       {duelResultDialog && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
-          <div className="bg-slate-800 rounded-xl border border-slate-700 p-6 w-full max-w-md shadow-xl">
-            <h2 className="text-xl font-bold text-white mb-4">Duel Result</h2>
-
-            <div className="mb-3">
-              <div className="text-slate-300 font-semibold">
-                Winner: <span className="text-emerald-400">{duelResultDialog.winnerName}</span>
-              </div>
-              <div className="text-slate-400 text-sm">
-                Card: {duelResultDialog.winnerCard}
-              </div>
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-[2px] flex items-center justify-center z-50 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-cyan-300/35 bg-gradient-to-br from-slate-900/95 to-slate-950 shadow-[0_20px_60px_rgba(0,0,0,0.6)] overflow-hidden">
+            <div className="px-5 py-4 border-b border-cyan-300/20 bg-gradient-to-r from-cyan-500/10 via-blue-500/10 to-fuchsia-500/10">
+              <h2 className="text-xl font-black tracking-[0.08em] uppercase text-cyan-100">Duel Result</h2>
             </div>
 
-            <div className="mb-4">
-              <div className="text-slate-300 font-semibold">
-                Loser: <span className="text-red-400">{duelResultDialog.loserName}</span>
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-xl border border-emerald-300/30 bg-emerald-500/10 p-3">
+                  <p className="text-[10px] uppercase tracking-[0.12em] text-emerald-200 font-black">Winner</p>
+                  <p className="text-sm font-bold text-white mt-1">{duelResultDialog.winnerName}</p>
+                  <p className="text-xs text-emerald-200/90 mt-1">Card: {duelResultDialog.winnerCard}</p>
+                </div>
+                <div className="rounded-xl border border-red-300/30 bg-red-500/10 p-3">
+                  <p className="text-[10px] uppercase tracking-[0.12em] text-red-200 font-black">Loser</p>
+                  <p className="text-sm font-bold text-white mt-1">{duelResultDialog.loserName}</p>
+                  <p className="text-xs text-red-200/90 mt-1">Card: {duelResultDialog.loserCard}</p>
+                </div>
               </div>
-              <div className="text-slate-400 text-sm">
-                Card: {duelResultDialog.loserCard}
+
+              <div className="rounded-xl border border-cyan-300/25 bg-slate-900/60 p-3 space-y-1">
+                <p className="text-sm font-black text-emerald-300">+${duelResultDialog.winnerGained} to winner</p>
+                {duelResultDialog.investmentBonus > 0 && (
+                  <p className="text-xs text-emerald-200">Investors gained ${duelResultDialog.investmentBonus}</p>
+                )}
+                {duelResultDialog.loserLostInvestment > 0 && (
+                  <p className="text-xs text-red-200">Loser lost ${duelResultDialog.loserLostInvestment} investments</p>
+                )}
               </div>
-            </div>
 
-            <div className="text-emerald-400 font-bold mb-2">
-              +${duelResultDialog.winnerGained} to winner
-            </div>
-
-            {duelResultDialog.investmentBonus > 0 && (
-              <div className="text-emerald-400 text-sm mb-2">
-                Investors gained ${duelResultDialog.investmentBonus}
+              <div className="flex justify-end">
+                <button
+                  onClick={closeDuelResultDialog}
+                  className="px-4 py-2 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black border border-cyan-200/40 shadow-[0_8px_24px_rgba(59,130,246,0.35)] transition-all"
+                >
+                  Continue
+                </button>
               </div>
-            )}
-
-            {duelResultDialog.loserLostInvestment > 0 && (
-              <div className="text-red-400 text-sm mb-4">
-                Loser lost ${duelResultDialog.loserLostInvestment} investments
-              </div>
-            )}
-
-            <div className="flex justify-end">
-              <button
-                onClick={closeDuelResultDialog}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-lg transition-all"
-              >
-                OK
-              </button>
             </div>
           </div>
         </div>
       )}
+
+
     </div>
   );
 }
 
 export default App;
+
+
+

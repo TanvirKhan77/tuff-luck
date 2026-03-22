@@ -39,14 +39,14 @@ export default function GameLobby({ onCreateGame, onJoinGame, joinError, onClear
 
   const handleEmailSignUp = async () => {
     const now = Date.now();
-    if (now - lastAuthAttempt < 5000) { // 5 second cooldown
+    if (now - lastAuthAttempt < 5000) {
       alert('Please wait a few seconds before trying again.');
       return;
     }
-    
+
     setIsAuthLoading(true);
     setLastAuthAttempt(now);
-    
+
     try {
       await onEmailSignUp(email, password);
     } finally {
@@ -56,15 +56,15 @@ export default function GameLobby({ onCreateGame, onJoinGame, joinError, onClear
 
   const handleEmailSignIn = async () => {
     const now = Date.now();
-    if (now - lastAuthAttempt < 5000) { // 5 second cooldown
+    if (now - lastAuthAttempt < 5000) {
       alert('Please wait a few seconds before trying again.');
       return;
     }
-    
+
     setIsAuthLoading(true);
     setLastAuthAttempt(now);
     setShowResendConfirmation(false);
-    
+
     try {
       await onEmailSignIn(email, password);
     } catch (error: any) {
@@ -81,7 +81,7 @@ export default function GameLobby({ onCreateGame, onJoinGame, joinError, onClear
       alert('Please enter your email address first.');
       return;
     }
-    
+
     setIsAuthLoading(true);
     try {
       await onResendConfirmation(email);
@@ -91,190 +91,123 @@ export default function GameLobby({ onCreateGame, onJoinGame, joinError, onClear
     }
   };
 
+  void onSignOut;
+  void authUser;
+  void handleEmailSignUp;
+  void handleEmailSignIn;
+  void handleResendConfirmation;
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 flex items-center justify-center p-4">
-      <div className="max-w-md w-full">
+    <div className="game-shell min-h-screen flex items-center justify-center p-4">
+      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+        <div className="absolute -top-40 -left-20 h-96 w-96 rounded-full bg-cyan-400/10 blur-3xl" />
+        <div className="absolute bottom-0 right-0 h-[30rem] w-[30rem] rounded-full bg-fuchsia-500/10 blur-3xl" />
+      </div>
+
+      <div className="relative max-w-xl w-full">
         <div className="text-center mb-8">
-          <h1 className="text-6xl font-black text-white mb-2 tracking-tight">
-            TUFF LUCK
-          </h1>
-          <p className="text-slate-400 text-lg">High Stakes. Higher Risks.</p>
+          <h1 className="text-6xl font-black text-cyan-300 mb-2 tracking-tight uppercase">Tuff Luck</h1>
+          <p className="text-slate-300/90 text-base uppercase tracking-[0.2em]">Live Room Access</p>
         </div>
 
-        {/* Auth section */}
-        {/* <div className="bg-slate-800 rounded-2xl shadow-2xl p-6 border border-slate-700 mb-6 space-y-3">
-          {authUser ? (
-            <div className="flex items-center justify-between">
-              <div className="text-sm">
-                <div className="text-white font-bold">Signed in</div>
-                <div className="text-slate-400">{authUser.email || 'Account'}</div>
-              </div>
+        <div className="neon-panel rounded-3xl p-8 md:p-10">
+          <div className="mb-6">
+            <label className="block text-xs font-bold text-cyan-200/90 mb-2 uppercase tracking-[0.18em]">YOUR NAME</label>
+            <input
+              type="text"
+              value={playerName}
+              onChange={(e) => {
+                setPlayerName(e.target.value);
+                if (joinError) {
+                  onClearJoinError();
+                }
+              }}
+              placeholder="Enter your name"
+              className="w-full px-4 py-3 bg-slate-950/70 border border-cyan-400/30 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-cyan-300 transition-colors"
+              onKeyDown={(e) => e.key === 'Enter' && !isJoining && handleCreate()}
+            />
+          </div>
+
+          {!isJoining ? (
+            <div className="space-y-3">
               <button
-                onClick={onSignOut}
-                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-lg transition-all"
+                onClick={handleCreate}
+                disabled={!playerName.trim()}
+                className="w-full py-4 bg-gradient-to-r from-cyan-400 to-cyan-500 text-slate-950 font-black rounded-xl shadow-[0_0_24px_rgba(56,189,248,0.45)] disabled:opacity-50 disabled:cursor-not-allowed transition-all transform hover:scale-[1.02] active:scale-95 uppercase tracking-[0.12em]"
               >
-                SIGN OUT
+                CREATE GAME
+              </button>
+              <button
+                onClick={() => setIsJoining(true)}
+                className="w-full py-4 bg-slate-900/80 hover:bg-slate-800 text-cyan-100 font-bold rounded-xl transition-all border border-cyan-400/25 uppercase tracking-[0.12em]"
+              >
+                JOIN GAME
               </button>
             </div>
           ) : (
-            <>
-              <div className="grid grid-cols-1 gap-2">
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-cyan-200/90 mb-2 uppercase tracking-[0.18em]">ROOM CODE</label>
                 <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && !isAuthLoading && handleEmailSignIn()}
-                  placeholder="Email"
-                  className="w-full px-4 py-2 bg-slate-900 border-2 border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
+                  type="text"
+                  value={roomCode}
+                  onChange={(e) => {
+                    setRoomCode(e.target.value.toUpperCase());
+                    if (joinError) {
+                      onClearJoinError();
+                    }
+                  }}
+                  placeholder="Enter 6-digit code"
+                  maxLength={6}
+                  className="w-full px-4 py-3 bg-slate-950/70 border border-cyan-400/30 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-cyan-300 transition-colors tracking-[0.35em] text-center text-xl font-black"
+                  onKeyDown={(e) => e.key === 'Enter' && handleJoin()}
                 />
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && !isAuthLoading && handleEmailSignIn()}
-                  placeholder="Password"
-                  className="w-full px-4 py-2 bg-slate-900 border-2 border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
-                />
-                <div className="flex gap-2">
-                  <button
-                    onClick={handleEmailSignUp}
-                    disabled={isAuthLoading || !email.trim() || !password.trim()}
-                    className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-lg transition-all"
-                  >
-                    {isAuthLoading ? 'SIGNING UP...' : 'SIGN UP'}
-                  </button>
-                  <button
-                    onClick={handleEmailSignIn}
-                    disabled={isAuthLoading || !email.trim() || !password.trim()}
-                    className="flex-1 py-2 bg-slate-700 hover:bg-slate-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-lg transition-all"
-                  >
-                    {isAuthLoading ? 'SIGNING IN...' : 'SIGN IN'}
-                  </button>
-                </div>
-                
-                {showResendConfirmation && (
-                  <div className="mt-3 p-3 bg-amber-500/10 border border-amber-500 rounded-lg">
-                    <p className="text-amber-400 text-sm font-bold mb-2">EMAIL NOT CONFIRMED</p>
-                    <p className="text-slate-300 text-xs mb-2">Check your email for a confirmation link, or click below to resend it.</p>
-                    <button
-                      onClick={handleResendConfirmation}
-                      disabled={isAuthLoading}
-                      className="w-full py-2 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-lg transition-all text-sm"
-                    >
-                      {isAuthLoading ? 'SENDING...' : 'RESEND CONFIRMATION EMAIL'}
-                    </button>
-                  </div>
-                )}
               </div>
-            </>
-          )}
-        </div> */}
 
-          <div className="bg-slate-800 rounded-2xl shadow-2xl p-8 border border-slate-700">
-            <div className="mb-6">
-              <label className="block text-sm font-semibold text-slate-300 mb-2">
-                YOUR NAME
-              </label>
-              <input
-                type="text"
-                value={playerName}
-                onChange={(e) => {
-                  setPlayerName(e.target.value);
-                  // Clear join error when user starts typing
-                  if (joinError) {
-                    onClearJoinError();
-                  }
-                }}
-                placeholder="Enter your name"
-                className="w-full px-4 py-3 bg-slate-900 border-2 border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
-                onKeyDown={(e) => e.key === 'Enter' && !isJoining && handleCreate()}
-              />
-            </div>
+              {joinError && (
+                <div className="p-3 bg-red-500/10 border border-red-500/70 rounded-xl">
+                  <p className="text-red-300 font-bold tracking-wide">ROOM CLOSED</p>
+                  <p className="text-slate-300 text-sm">{joinError}</p>
+                </div>
+              )}
 
-            {!isJoining ? (
-              <div className="space-y-3">
+              <div className="space-y-2">
                 <button
-                  onClick={handleCreate}
-                  disabled={!playerName.trim()}
-                  className="w-full py-4 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold rounded-lg shadow-lg disabled:opacity-50 disabled:cursor-not-allowed transition-all transform hover:scale-105 active:scale-95"
-                >
-                  CREATE GAME
-                </button>
-                <button
-                  onClick={() => setIsJoining(true)}
-                  className="w-full py-4 bg-slate-700 hover:bg-slate-600 text-white font-bold rounded-lg transition-all"
+                  onClick={handleJoin}
+                  disabled={!playerName.trim() || !roomCode.trim() || roomCode.length < 6}
+                  className="w-full py-4 bg-gradient-to-r from-cyan-400 to-cyan-500 text-slate-950 font-black rounded-xl shadow-[0_0_24px_rgba(56,189,248,0.45)] disabled:opacity-50 disabled:cursor-not-allowed transition-all transform hover:scale-[1.02] active:scale-95 uppercase tracking-[0.12em]"
                 >
                   JOIN GAME
                 </button>
+                <button
+                  onClick={() => {
+                    setIsJoining(false);
+                    setRoomCode('');
+                  }}
+                  className="w-full py-3 bg-slate-900/80 hover:bg-slate-800 text-cyan-100 font-semibold rounded-xl transition-all border border-cyan-400/25 uppercase tracking-[0.1em]"
+                >
+                  BACK
+                </button>
               </div>
-            ) : (
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-sm font-semibold text-slate-300 mb-2">
-                    ROOM CODE
-                  </label>
-                  <input
-                    type="text"
-                    value={roomCode}
-                    onChange={(e) => {
-                      setRoomCode(e.target.value.toUpperCase());
-                      // Clear join error when user starts typing
-                      if (joinError) {
-                        onClearJoinError();
-                      }
-                    }}
-                    placeholder="Enter 6-digit code"
-                    maxLength={6}
-                    className="w-full px-4 py-3 bg-slate-900 border-2 border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors tracking-widest text-center text-xl font-bold"
-                    onKeyDown={(e) => e.key === 'Enter' && handleJoin()}
-                  />
-                </div>
+            </div>
+          )}
+        </div>
 
-                {joinError && (
-                  <div className="p-3 bg-red-500/10 border border-red-500 rounded-lg">
-                    <p className="text-red-400 font-bold">ROOM CLOSED</p>
-                    <p className="text-slate-300 text-sm">{joinError}</p>
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  <button
-                    onClick={handleJoin}
-                    disabled={!playerName.trim() || !roomCode.trim() || roomCode.length < 6}
-                    className="w-full py-4 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold rounded-lg shadow-lg disabled:opacity-50 disabled:cursor-not-allowed transition-all transform hover:scale-105 active:scale-95"
-                  >
-                    JOIN GAME
-                  </button>
-                  <button
-                    onClick={() => {
-                      setIsJoining(false);
-                      setRoomCode('');
-                    }}
-                    className="w-full py-3 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-lg transition-all"
-                  >
-                    BACK
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="mt-6 bg-slate-800/50 rounded-xl p-6 border border-slate-700">
-            <div className="flex items-start gap-3">
-              <Users className="text-emerald-500 w-5 h-5 mt-0.5 flex-shrink-0" />
-              <div className="text-sm text-slate-300 space-y-2">
-                <p className="font-semibold text-white">GAME RULES:</p>
-                <ul className="space-y-1 text-xs">
-                  <li>• 2-6 players, starting with $200</li>
-                  <li>• 2 transaction rounds, then a duel</li>
-                  <li>• Use cards strategically to gain advantage</li>
-                  <li>• Last player with money wins</li>
-                </ul>
-              </div>
+        <div className="mt-6 neon-panel rounded-2xl p-6 border border-cyan-400/15">
+          <div className="flex items-start gap-3">
+            <Users className="text-cyan-300 w-5 h-5 mt-0.5 flex-shrink-0" />
+            <div className="text-sm text-slate-300 space-y-2">
+              <p className="font-semibold text-cyan-100 uppercase tracking-[0.12em]">Game Rules</p>
+              <ul className="space-y-1 text-xs">
+                <li>- 2-6 players, starting with $200</li>
+                <li>- 2 transaction rounds, then a duel</li>
+                <li>- Use cards strategically to gain advantage</li>
+                <li>- Last player with money wins</li>
+              </ul>
             </div>
           </div>
         </div>
       </div>
+    </div>
   );
 }
-

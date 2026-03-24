@@ -557,7 +557,7 @@ function App() {
       }
 
       case 'bribe':
-        // Q: Break insurance ($25) — unsecure insured funds back to money
+        // Q: Break insurance ($25) - unsecure insured funds back to money
         const bribeTarget = players.find(p => p.id === action.targetId);
         const attacker = players.find(p => p.id === action.playerId);
         if (bribeTarget && attacker && attacker.money >= 25) {
@@ -621,7 +621,7 @@ function App() {
             .update({ money: lawyer.money - 25 })
             .eq('id', lawyer.id);
 
-          // Record the lawsuit; do NOT deduct target’s funds yet
+          // Record the lawsuit; do NOT deduct target's funds yet
           newActions = [...existingActions, {
             ...action,
             claimedCard: action.claimedCard || 'A',
@@ -630,7 +630,7 @@ function App() {
             lawyerPlayerName: lawyer.player_name
           }];
 
-          // Prompt target to respond if they’re the current player
+          // Prompt target to respond if they're the current player
           if (lawsuitTarget.id === currentPlayerId) {
             showDialog({
               type: 'lawsuit',
@@ -662,7 +662,7 @@ function App() {
             .update({ cards: action.selectedCards })
             .eq('id', thief.id);
 
-          // Replacement equals the target's current hand at exchange time (0–2)
+          // Replacement equals the target's current hand at exchange time (0-2)
           const replacementsCount = Math.min(2, (stealTarget.cards?.length || 0));
           const freshCards = generateFreshCards(replacementsCount);
 
@@ -680,7 +680,7 @@ function App() {
               .eq('id', stealTarget.id);
           }
 
-          // Notify the target if they’re the current player
+          // Notify the target if they're the current player
           if (stealTarget.id === currentPlayerId) {
             showDialog({
               type: 'steal',
@@ -813,7 +813,7 @@ function App() {
       }
 
       case 'ignore_invest': {
-        // Record the ignore so turn logic can advance investor’s turn
+        // Record the ignore so turn logic can advance investor's turn
         newActions = [...existingActions, action];
         break;
       }
@@ -825,7 +825,7 @@ function App() {
       }
 
       case 'ignore_lawsuit': {
-        // Target ignores the lawsuit → lose 50% of unsecured money (bank)
+        // Target ignores the lawsuit -> lose 50% of unsecured money (bank)
         const target = players.find(p => p.id === action.playerId);
         // Link to the latest lawsuit in this phase for clarity
         const lastLawsuit = [...existingActions].reverse().find(a => a.type === 'lawsuit');
@@ -904,7 +904,7 @@ function App() {
             callerMoneyAfterPenalty += callerInsured;
           }
 
-          // If lawsuit context → apply 50% unsecured loss to the caller (target of lawsuit)
+          // If lawsuit context -> apply 50% unsecured loss to the caller (target of lawsuit)
           if (action.context === 'lawsuit') {
             const vulnerable = Math.max(callerMoneyAfterPenalty - (caller.invested_amount ?? 0), 0);
             const lawsuitAmount = Math.floor(vulnerable * 0.5);
@@ -954,7 +954,7 @@ function App() {
             lostCard
           });
 
-          // If the wrong call was against attacker’s tax and attacker really has a Shark:
+          // If the wrong call was against attacker's tax and attacker really has a Shark:
           // attacker (bluffer) collects tax from the caller and their revealed Shark is replaced
           if (action.context === 'tax' && lastTax && action.claimedCard === 'K') {
             const taxAmount = lastTax.charges?.[caller.id] || 0;
@@ -985,7 +985,7 @@ function App() {
           }
 
           // If the wrong call was attacker calling bluff against a legitimate Block Shark:
-          // attacker loses $100 but still collects tax from blocker; blocker’s Shark is replaced
+          // attacker loses $100 but still collects tax from blocker; blocker's Shark is replaced
           if (action.context === 'block_tax' && lastTax && action.claimedCard === 'K') {
             const blocker = bluffer; // bluffer is the blocker here
             const taxer = caller; // caller is attacker
@@ -1114,7 +1114,7 @@ function App() {
             }
           }
 
-          // Correct call against a fake Block Shark → reapply tax + $100 penalty (already in place)
+          // Correct call against a fake Block Shark -> reapply tax + $100 penalty (already in place)
           if (action.context === 'block_tax' && lastTax) {
             const taxAmount = lastTax.charges?.[bluffer.id] || 0;
             const taxer = players.find(p => p.id === lastTax.playerId);
@@ -1143,7 +1143,7 @@ function App() {
             }
           }
 
-          // Correct bluff on attacker’s tax → attacker loses $100 and collects no tax
+          // Correct bluff on attacker's tax -> attacker loses $100 and collects no tax
           if (action.context === 'tax' && lastTax) {
             action.taxerId = lastTax.playerId;
             action.taxCancelled = true;
@@ -1174,34 +1174,40 @@ function App() {
             }
           }
 
-          // Correct bluff on Bookie invest → cancel investment and refund to money
+          // Correct bluff on Bookie invest: cancel pending stake
           if (action.context === 'invest' && action.claimedCard === 'J') {
             const investAction = [...existingActions].reverse().find(
               (a) => a.type === 'invest' && a.playerId === bluffer.id
             );
-            const refund = investAction?.amount || 0;
+            const releasedStake = investAction?.amount || 0;
 
-            if (refund > 0) {
+            if (releasedStake > 0) {
+              const { data: latestBlufferInvest } = await supabase
+                .from('players')
+                .select('invested_amount')
+                .eq('id', bluffer.id)
+                .single();
+
+              const currentInvested = latestBlufferInvest?.invested_amount ?? (bluffer.invested_amount ?? 0);
               await supabase
                 .from('players')
                 .update({
-                  money: blufferMoneyAfterPenalty + refund,
-                  invested_amount: Math.max(0, (bluffer.invested_amount ?? 0) - refund)
+                  invested_amount: Math.max(0, currentInvested - releasedStake)
                 })
                 .eq('id', bluffer.id);
             }
 
             action.investCancelled = true;
-            action.refundAmount = refund;
+            action.refundAmount = releasedStake;
 
             // Show dialogs for both sides if they're the current player
             if (caller.id === currentPlayerId) {
               showDialog({
                 type: 'invest',
                 title: 'INVESTMENT CANCELED!',
-                message: `You called ${bluffer.player_name}'s bluff. Their investment is canceled and funds returned.`,
+                message: `You called ${bluffer.player_name}'s bluff. Their investment was canceled.`,
                 targetPlayer: caller.player_name,
-                amount: refund
+                amount: releasedStake
               });
             }
             if (bluffer.id === currentPlayerId) {
@@ -1210,7 +1216,7 @@ function App() {
                 title: 'BLUFF CALLED!',
                 message: `${caller.player_name} called your bluff! You didn't have Bookie. Investment canceled and $100 penalty applied.`,
                 targetPlayer: bluffer.player_name,
-                amount: (lostMoney ? 100 : 0) + refund
+                amount: (lostMoney ? 100 : 0)
               });
             }
           }
@@ -1355,39 +1361,68 @@ function App() {
               byInvestor[ia.playerId] = inv;
             }
 
-            // Apply payouts/losses per investor
-            for (const [investorId, agg] of Object.entries(byInvestor)) {
-              const investor = players.find(p => p.id === investorId)!;
-              let newMoney = investor.money;
-              // Remove pair-related invested amounts from secured pool
-              let newInvestedAmount = Math.max((investor.invested_amount || 0) - agg.totalOnPair, 0);
+            let investmentBonus = 0;
+            let loserLostInvestment = 0;
 
-              if (!isDraw) {
-                // Winner payout: double the amount invested on the winner
-                if (agg.onWinner > 0) {
-                  newMoney += agg.onWinner * 2;
-                }
-                // Loser investments are forfeited; no money added
-              }
-              // Draw: all pair-related investments are lost; no money added
-
-              await supabase
+            // Apply payouts/losses per investor from latest balances
+            const investorIds = Object.keys(byInvestor);
+            if (investorIds.length > 0) {
+              const { data: latestInvestors } = await supabase
                 .from('players')
-                .update({ money: newMoney, invested_amount: newInvestedAmount })
-                .eq('id', investor.id);
+                .select('*')
+                .in('id', investorIds);
+
+              const latestById: Record<string, Player> = {};
+              (latestInvestors || []).forEach((row: any) => {
+                latestById[row.id] = row as Player;
+              });
+
+              for (const [investorId, agg] of Object.entries(byInvestor)) {
+                const investor = latestById[investorId] || players.find(p => p.id === investorId);
+                if (!investor) continue;
+
+                // Settlement rule: remove stake, then pay 2x stake for bets on the winner
+                const stakeLoss = agg.totalOnPair;
+                const winnerReturn = !isDraw ? agg.onWinner * 2 : 0;
+                const nextMoney = Math.max((investor.money ?? 0) - stakeLoss + winnerReturn, 0);
+                const nextInvestedAmount = Math.max((investor.invested_amount ?? 0) - agg.totalOnPair, 0);
+
+                investmentBonus += winnerReturn;
+                loserLostInvestment += isDraw ? agg.totalOnPair : agg.onLoser;
+
+                await supabase
+                  .from('players')
+                  .update({ money: nextMoney, invested_amount: nextInvestedAmount })
+                  .eq('id', investor.id);
+              }
             }
 
             // Remove settled investment actions from phase actions to update UI
-            const settledInvestActions = pairInvestActions.map(ia => ia);
             newActions = newActions.filter(action =>
               !(action.type === 'invest' && pairTargets.includes(action.targetId))
             );
 
             if (winnerId && !isDraw) {
               // Winner gets base duel payout
-              const winner = players.find(p => p.id === winnerId)!;
-              await supabase.from('players').update({ money: winner.money + 100 }).eq('id', winner.id);
+              const { data: latestWinner } = await supabase
+                .from('players')
+                .select('money')
+                .eq('id', winnerId)
+                .single();
+
+              if (latestWinner) {
+                await supabase
+                  .from('players')
+                  .update({ money: (latestWinner.money ?? 0) + 100 })
+                  .eq('id', winnerId);
+              }
             }
+
+            return {
+              winnerGained: winnerId && !isDraw ? 100 : 0,
+              investmentBonus,
+              loserLostInvestment
+            };
           };
 
           if (result && result.playerId && result.loserId) {
@@ -1396,7 +1431,7 @@ function App() {
             const winnerAction = a1.playerId === result.playerId ? a1 : a2;
             const loserAction = a1.playerId === result.loserId ? a1 : a2;
 
-            await settleInvestments(winnerPlayer.id, loserPlayer.id, false);
+            const settlementSummary = await settleInvestments(winnerPlayer.id, loserPlayer.id, false);
             await replaceRevealedCard(p1, a1.card);
             await replaceRevealedCard(p2, a2.card);
 
@@ -1405,9 +1440,9 @@ function App() {
               loserName: loserPlayer.player_name,
               winnerCard: winnerAction.card,
               loserCard: loserAction.card,
-              winnerGained: 100,
-              investmentBonus: 0,
-              loserLostInvestment: 0
+              winnerGained: settlementSummary.winnerGained,
+              investmentBonus: settlementSummary.investmentBonus,
+              loserLostInvestment: settlementSummary.loserLostInvestment
             });
 
             // Persist duel result so all clients can show the winner dialog
@@ -1423,14 +1458,14 @@ function App() {
                 loserName: loserPlayer.player_name,
                 winnerCard: winnerAction.card,
                 loserCard: loserAction.card,
-                winnerGained: 100,
-                investmentBonus: 0,
-                loserLostInvestment: 0
+                winnerGained: settlementSummary.winnerGained,
+                investmentBonus: settlementSummary.investmentBonus,
+                loserLostInvestment: settlementSummary.loserLostInvestment
               }
             ];
           } else {
             // Draw: no $100 payout, lose all pair-related investments
-            await settleInvestments(null, null, true);
+            const settlementSummary = await settleInvestments(null, null, true);
             await replaceRevealedCard(p1, a1.card);
             await replaceRevealedCard(p2, a2.card);
 
@@ -1439,9 +1474,9 @@ function App() {
               loserName: 'DRAW',
               winnerCard: a1.card,
               loserCard: a2.card,
-              winnerGained: 0,
-              investmentBonus: 0,
-              loserLostInvestment: 0
+              winnerGained: settlementSummary.winnerGained,
+              investmentBonus: settlementSummary.investmentBonus,
+              loserLostInvestment: settlementSummary.loserLostInvestment
             });
 
             // Persist draw result for all clients
@@ -1457,9 +1492,9 @@ function App() {
                 loserName: 'DRAW',
                 winnerCard: a1.card,
                 loserCard: a2.card,
-                winnerGained: 0,
-                investmentBonus: 0,
-                loserLostInvestment: 0
+                winnerGained: settlementSummary.winnerGained,
+                investmentBonus: settlementSummary.investmentBonus,
+                loserLostInvestment: settlementSummary.loserLostInvestment
               }
             ];
           }
@@ -1508,16 +1543,38 @@ function App() {
                 })
                 .eq('id', gameRoom.id);
             } else {
-              // All duel rounds completed → finish the game
-              const topMoney = Math.max(...players.map(p => p.money));
+              // All duel rounds completed: winner is the player with the highest money
+              const { data: latestRoomPlayers } = await supabase
+                .from('players')
+                .select('*')
+                .eq('game_room_id', gameRoom.id);
+
+              const rankedPlayers = [...(latestRoomPlayers || players)].sort(
+                (a, b) => (b.money ?? 0) - (a.money ?? 0) || (a.player_index ?? 0) - (b.player_index ?? 0)
+              );
+              const finalWinner = rankedPlayers[0] || null;
+
+              const hasGameFinishedAction = newActions.some((a: any) => a.type === 'game_finished');
+              const finalActions = hasGameFinishedAction
+                ? newActions
+                : [
+                    ...newActions,
+                    {
+                      type: 'game_finished',
+                      winnerId: finalWinner?.id ?? null,
+                      winnerName: finalWinner?.player_name ?? 'No Winner',
+                      winnerMoney: finalWinner?.money ?? 0
+                    }
+                  ];
+
               await supabase
                 .from('game_rooms')
                 .update({
                   status: 'finished',
                   current_phase: { 
                     ...phase,
-                    winner: players.find(p => p.money === topMoney)?.id,
-                    actions: newActions
+                    winner: finalWinner?.id ?? null,
+                    actions: finalActions
                   }
                 })
                 .eq('id', gameRoom.id);
@@ -1544,7 +1601,7 @@ function App() {
       const currentTurnPlayer = activePlayers[gameRoom.current_phase.currentPlayerIndex || 0];
       const currentTurnPlayerId = currentTurnPlayer?.id;
 
-      // Hold attacker’s turn inside Shark tax collection until resolved or canceled
+      // Hold attacker's turn inside Shark tax collection until resolved or canceled
       const lastTaxIdx = [...newActions].reduceRight(
         (pos, a, idx) =>
           pos !== -1
@@ -1636,7 +1693,7 @@ function App() {
           return false; // Don't advance turn until lawsuit is resolved
         }
 
-        // End the filer’s turn once lawsuit is resolved
+        // End the filer's turn once lawsuit is resolved
         if (
           (action.type === 'call_bluff' && action.context === 'lawsuit') ||
           action.type === 'ignore_lawsuit'
@@ -1645,19 +1702,40 @@ function App() {
         }
       }
 
-      // 3) Steal resolution gating
-      const lastSteal = [...newActions].reverse().find((a: any) => a.type === 'steal');
-      if (lastSteal) {
-        const stealResponses = newActions.filter((a: any) =>
-          a.type === 'accept_steal' || a.type === 'block_steal' || a.type === 'steal_confirm'
+      // 3) Steal resolution gating (scope to the current turn player's latest steal)
+      const lastStealIdx = [...newActions].reduceRight(
+        (pos: number, a: any, idx: number) =>
+          pos !== -1
+            ? pos
+            : (a.type === 'steal' && a.playerId === currentTurnPlayerId) ? idx : -1,
+        -1
+      );
+
+      if (lastStealIdx !== -1) {
+        const lastSteal = newActions[lastStealIdx];
+        const afterSteal = newActions.slice(lastStealIdx + 1);
+
+        const wasCorrectStealBluffCalled = afterSteal.some(
+          (a: any) =>
+            a.type === 'call_bluff' &&
+            a.context === 'steal' &&
+            a.playerId === lastSteal.targetId &&
+            a.targetPlayerId === lastSteal.playerId &&
+            a.wasCorrect === true
         );
-        
-        const stealResponded = stealResponses.some((r: any) =>
-          r.targetId === lastSteal.targetId || r.playerId === lastSteal.playerId
+
+        const wasStealConfirmed = afterSteal.some(
+          (a: any) =>
+            a.type === 'steal_confirm' &&
+            a.playerId === lastSteal.playerId &&
+            a.targetId === lastSteal.targetId
         );
-        
-        if (!stealResponded) {
-          return false; // Don't advance turn until steal is resolved
+
+        // Accept alone is not final; thief must still confirm selected cards.
+        const stealResolved = wasCorrectStealBluffCalled || wasStealConfirmed;
+
+        if (!stealResolved) {
+          return false; // Hold turn until this specific steal is fully resolved
         }
       }
 
@@ -1950,6 +2028,3 @@ function App() {
 }
 
 export default App;
-
-
-

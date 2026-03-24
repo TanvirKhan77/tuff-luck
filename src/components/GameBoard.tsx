@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+﻿import { useState, useEffect } from 'react';
 import { Player, GameRoom, CardType, CARDS } from '../lib/supabase';
 import { getCardIcon } from '../lib/gameLogic';
 import GameCard from './GameCard';
@@ -29,6 +29,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   const [targetPlayer, setTargetPlayer] = useState<string | null>(null);
   const [showActionModal, setShowActionModal] = useState(false);
   const [showBluffModal, setShowBluffModal] = useState(false);
+  const [showExitModal, setShowExitModal] = useState(false);
   const [investAmount, setInvestAmount] = useState<number>(100);
   const [investTarget, setInvestTarget] = useState<string | null>(null);
   const [insuranceAmount, setInsuranceAmount] = useState<number>(0);
@@ -40,7 +41,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   const [selectedCardIndices, setSelectedCardIndices] = useState<number[]>([]);
   const [stealTargetPlayer, setStealTargetPlayer] = useState<string | null>(null);
   const [stealClaimedCard, setStealClaimedCard] = useState<CardType | null>(null);
-  const [lastProcessedActionId, setLastProcessedActionId] = useState<string | null>(null);
+  const [lastProcessedActionKey, setLastProcessedActionKey] = useState<string>('');
   const [selectedDuelCard, setSelectedDuelCard] = useState<CardType | null>(null);
   const [duelCardConfirmed, setDuelCardConfirmed] = useState<boolean>(false);
   const [showCardLossSelection, setShowCardLossSelection] = useState(false);
@@ -48,8 +49,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
     reason: string;
     callerName: string;
   } | null>(null);
-
-  const [stealBluffMinimized, setStealBluffMinimized] = useState(false);
 
   // Room code copy state and handler MUST be inside the component
   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
@@ -63,10 +62,12 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   };
 
   const handleExit = () => {
-    const ok = window.confirm('Exit the game?');
-    if (ok) {
-      window.location.reload();
-    }
+    setShowExitModal(true);
+  };
+
+  const handleConfirmExit = () => {
+    setShowExitModal(false);
+    window.location.reload();
   };
 
   // Fetch all invest actions for persistent display
@@ -231,11 +232,16 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
             (r.type === 'call_bluff' &&
               r.context === 'steal' &&
               r.targetPlayerId === a.playerId &&
+              r.playerId === a.targetId &&
               typeof r.wasCorrect !== 'undefined') ||
             // Target accepted this steal
-            (r.type === 'accept_steal' && r.playerId === a.targetId) ||
+            (r.type === 'accept_steal' &&
+              r.playerId === a.targetId &&
+              (r.thiefId === a.playerId || !r.thiefId)) ||
             // Thief confirmed selection for this target
-            (r.type === 'steal_confirm' && r.targetId === a.targetId)
+            (r.type === 'steal_confirm' &&
+              r.targetId === a.targetId &&
+              r.playerId === a.playerId)
         );
 
         return !resolved;
@@ -340,7 +346,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
     !!lastTaxAction &&
     lastTaxAction.playerId !== currentPlayer.id &&
     (lastTaxAction.charges?.[currentPlayer.id] || 0) > 0;
-  // Only gate if the current player hasn’t yet responded to that specific tax
+  // Only gate if the current player hasn't yet responded to that specific tax
   const canCallBluff =
     currentPhase !== 'duel' &&
     (!!callBluffContextAction ||
@@ -381,25 +387,30 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   }, [callBluffContextAction, phaseActions, currentPlayer.id, onAction]);
 
   // Auto-minimize Bookie bluff window after 5 seconds if nobody responds.
-  // Runs only on the investor’s client to avoid duplicate ignore actions.
+  // Runs only on the investor's client to avoid duplicate ignore actions.
   useEffect(() => {
     const phaseActions = room.current_phase?.actions || [];
     const lastAction = phaseActions[phaseActions.length - 1];
 
+    const actionKey = lastAction
+      ? `${phaseActions.length - 1}:${lastAction.type}:${lastAction.playerId ?? ''}:${lastAction.targetPlayerId ?? ''}:${lastAction.targetId ?? ''}:${lastAction.context ?? ''}:${String(lastAction.wasCorrect ?? '')}:${lastAction.thiefId ?? ''}`
+      : '';
+
     // Only process if we haven't already processed this action
-    if (!lastAction || lastAction.id === lastProcessedActionId) return;
+    if (!lastAction || actionKey === lastProcessedActionKey) return;
 
     // Case 1: Bluff called on steal and thief was WRONG - thief gets to pick from combined hands
     if (lastAction.type === 'call_bluff' && lastAction.context === 'steal' && lastAction.wasCorrect === false) {
-      const stealAction = phaseActions.find(action =>
+      const stealAction = [...phaseActions].reverse().find(action =>
         action.type === 'steal' &&
-        action.playerId === lastAction.targetPlayerId
+        action.playerId === lastAction.targetPlayerId &&
+        action.targetId === lastAction.playerId
       );
 
       if (stealAction && currentPlayer.id === lastAction.targetPlayerId) {
         const target = players.find(p => p.id === stealAction.targetId);
         if (target) {
-          setLastProcessedActionId(lastAction.id);
+          setLastProcessedActionKey(actionKey);
           setStealTargetPlayer(stealAction.targetId);
           setStealClaimedCard('7');
           const allCards = [...currentPlayer.cards, ...target.cards];
@@ -414,7 +425,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
     else if (lastAction.type === 'call_bluff' && lastAction.context === 'steal' && lastAction.wasCorrect === true) {
       // If the bluff call was correct, the steal fails and we just mark the action as processed
       // No card selection modal should be shown
-      setLastProcessedActionId(lastAction.id);
+      setLastProcessedActionKey(actionKey);
       // Reset any pending steal states
       setStealTargetPlayer(null);
       setStealClaimedCard(null);
@@ -424,13 +435,16 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
     // Case 3: Target accepted the steal - thief gets to pick from combined hands
     else if (lastAction.type === 'accept_steal' && lastAction.thiefId === currentPlayer.id) {
       const stealAction = [...phaseActions].reverse().find(
-        (a) => a.type === 'steal' && a.playerId === lastAction.thiefId
+        (a) =>
+          a.type === 'steal' &&
+          a.playerId === lastAction.thiefId &&
+          a.targetId === lastAction.playerId
       );
 
       if (stealAction) {
         const target = players.find(p => p.id === stealAction.targetId);
         if (target) {
-          setLastProcessedActionId(lastAction.id);
+          setLastProcessedActionKey(actionKey);
           setStealTargetPlayer(stealAction.targetId);
           setStealClaimedCard('7');
           const allCards = [...currentPlayer.cards, ...target.cards];
@@ -440,7 +454,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
         }
       }
     }
-  }, [room.current_phase?.actions, currentPlayer.id, currentPlayer.cards, players, lastProcessedActionId]);
+  }, [room.current_phase?.actions, currentPlayer.id, currentPlayer.cards, players, lastProcessedActionKey]);
 
   // Auto-resolve Bookie bluff after 5 seconds if nobody responds
   useEffect(() => {
@@ -465,30 +479,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
     return () => clearTimeout(timer);
   }, [callBluffContextAction, phaseActions, currentPlayer.id, onAction]);
 
-  // Show card selection when a bluff is called on a steal
-  useEffect(() => {
-    const phaseActions = room.current_phase?.actions || [];
-    const lastActionLocal = phaseActions[phaseActions.length - 1];
-
-    if (lastActionLocal && lastActionLocal.type === 'call_bluff' && lastActionLocal.context === 'steal') {
-      const stealAction = phaseActions.find(action =>
-        action.type === 'steal' &&
-        action.playerId === lastActionLocal.targetPlayerId
-      );
-
-      if (stealAction) {
-        const target = players.find(p => p.id === stealAction.targetId);
-        if (target) {
-          setStealTargetPlayer(stealAction.targetId);
-          setStealClaimedCard('7');
-          const allCards = [...currentPlayer.cards, ...target.cards];
-          setAvailableCards(allCards);
-          setSelectedCardIndices([]);
-          setShowCardSelection(true);
-        }
-      }
-    }
-  }, [room.current_phase?.actions, currentPlayer.cards, players]);
 
   // Show card selection when target accepts the steal
   // useEffect(() => {
@@ -700,9 +690,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
     const target = callBluffContextAction;
     if (!target) return;
 
-    // Minimize Rebel window after choosing Accept Theft
-    setStealBluffMinimized(true);
-
     onAction({
       type: 'accept_steal',
       playerId: currentPlayer.id,
@@ -756,11 +743,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
             ? target.playerId
             : undefined
     });
-
-    // If calling bluff on a steal, minimize the window immediately
-    if (target.type === 'steal') {
-      setStealBluffMinimized(true);
-    }
 
     setShowBluffModal(false);
     setPendingAction(null);
@@ -823,6 +805,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   };
 
   const getActionPhaseLabel = (action: any) => {
+    if (action?.type === 'game_finished') return 'GAME END';
     const duelTypes = new Set(['duel_start', 'duel_card', 'duel_result']);
     if (duelTypes.has(action?.type)) return 'DUEL';
     if (room.status === 'transaction_2') return 'TRANSACTION 2';
@@ -831,10 +814,16 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
 
   const getActionSummary = (action: any) => {
     if (!action) return 'No action';
+    if (action.type === 'game_finished') {
+      const winner = action.winnerName || winnerPlayerName || 'No Winner';
+      const moneySuffix = typeof action.winnerMoney === 'number' ? ` with $${action.winnerMoney}` : '';
+      return `Winner: ${winner}${moneySuffix}`;
+    }
     if (action.type === 'duel_result') {
       const winner = action.winnerName || 'DRAW';
       const loser = action.loserName || 'No Loser';
-      return `${winner} defeated ${loser}`;
+      const investorBonus = (action.investmentBonus ?? 0) > 0 ? ` | Investors +$${action.investmentBonus}` : '';
+      return `${winner} defeated ${loser}${investorBonus}`;
     }
     if (action.type === 'duel_start') {
       return `Duel round ${(action.roundIndex ?? 0) + 1} started`;
@@ -1139,7 +1128,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
 
         {/* Bluff/Action Banner */}
         {canCallBluff && (callBluffContextAction || pendingBlocks.length > 0) && (
-          <div className="bg-slate-900/85 backdrop-blur-xl border border-cyan-300/35 rounded-2xl p-3 md:p-4 mb-4 md:mb-6 shadow-[0_0_30px_rgba(56,189,248,0.18)] relative overflow-hidden">
+          <div className="bg-slate-900/85 backdrop-blur-xl border border-cyan-300/35 rounded-2xl p-3 md:p-4 mb-4 md:mb-6 shadow-[0_0_30px_rgba(56,189,248,0.18)] relative overflow-hidden lg:mr-2">
             <div className="absolute inset-0 bg-gradient-to-r from-cyan-500/10 via-blue-500/10 to-fuchsia-500/10"></div>
             <div className="relative z-10">
               <div className="flex items-center gap-3 md:gap-4 mb-3 md:mb-4">
@@ -1265,31 +1254,22 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                   </button>
                 </div>
               ) : callBluffContextAction && callBluffContextAction.type === 'steal' ? (
-                stealBluffMinimized ? (
-                  <div className="text-slate-400 text-sm text-center bg-slate-700/50 rounded-xl p-3">
-                    Bluff window ended
+                <div className="flex justify-end">
+                  <div className="w-full md:w-[380px] grid grid-cols-1 sm:grid-cols-2 gap-2 md:gap-3">
+                    <button
+                      onClick={() => setShowBluffModal(true)}
+                      className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all"
+                    >
+                      CALL BLUFF
+                    </button>
+                    <button
+                      onClick={() => handleAcceptSteal()}
+                      className="w-full py-2.5 px-3 rounded-lg border border-emerald-300/45 bg-emerald-500/15 hover:bg-emerald-400/25 text-emerald-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_18px_rgba(16,185,129,0.2)] transition-all"
+                    >
+                      ACCEPT THEFT
+                    </button>
                   </div>
-                ) : (
-                  <div className="flex justify-end">
-                    <div className="w-full md:w-[380px] grid grid-cols-1 sm:grid-cols-2 gap-2 md:gap-3">
-                      <button
-                        onClick={() => {
-                          setStealBluffMinimized(true);
-                          setShowBluffModal(true);
-                        }}
-                        className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all"
-                      >
-                        CALL BLUFF
-                      </button>
-                      <button
-                        onClick={() => handleAcceptSteal()}
-                        className="w-full py-2.5 px-3 rounded-lg border border-emerald-300/45 bg-emerald-500/15 hover:bg-emerald-400/25 text-emerald-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_18px_rgba(16,185,129,0.2)] transition-all"
-                      >
-                        ACCEPT THEFT
-                      </button>
-                    </div>
-                  </div>
-                )
+                </div>
               ) : callBluffContextAction && callBluffContextAction.type === 'tax' ? (
                 <div className="mt-1 grid grid-cols-1 sm:grid-cols-3 gap-2 md:gap-3">
                   <button
@@ -1506,11 +1486,13 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                 <div className="flex items-center gap-2">
                   <div className="w-2 h-2 rounded-full bg-cyan-300 shrink-0 shadow-[0_0_8px_#81ecff]" />
                   <span className={`inline-block text-[9px] font-black px-2 py-0.5 rounded-full tracking-[0.08em] ${
-                    getActionPhaseLabel(action) === 'DUEL'
-                      ? 'text-fuchsia-100 bg-fuchsia-500/25 border border-fuchsia-300/35'
-                      : getActionPhaseLabel(action) === 'TRANSACTION 2'
-                        ? 'text-cyan-100 bg-cyan-500/20 border border-cyan-300/35'
-                        : 'text-orange-100 bg-orange-500/20 border border-orange-300/35'
+                    getActionPhaseLabel(action) === 'GAME END'
+                      ? 'text-emerald-100 bg-emerald-500/25 border border-emerald-300/35'
+                      : getActionPhaseLabel(action) === 'DUEL'
+                        ? 'text-fuchsia-100 bg-fuchsia-500/25 border border-fuchsia-300/35'
+                        : getActionPhaseLabel(action) === 'TRANSACTION 2'
+                          ? 'text-cyan-100 bg-cyan-500/20 border border-cyan-300/35'
+                          : 'text-orange-100 bg-orange-500/20 border border-orange-300/35'
                   }`}>
                     {getActionPhaseLabel(action)}
                   </span>
@@ -1766,7 +1748,44 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
             </div>
           </div>
         )}
-
+        {showExitModal && (
+          <div
+            className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-3"
+            onClick={() => setShowExitModal(false)}
+          >
+            <div
+              className="bg-gradient-to-br from-slate-900/95 via-slate-900 to-slate-950 rounded-2xl p-4 md:p-5 max-w-sm w-full border border-cyan-300/35 shadow-[0_20px_55px_rgba(0,0,0,0.65)] relative overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="absolute inset-0 bg-gradient-to-br from-cyan-500/10 via-blue-500/10 to-fuchsia-500/10"></div>
+              <div className="relative z-10">
+                <h3 className="text-xl md:text-2xl font-black text-white mb-3 flex items-center gap-2.5">
+                  <div className="w-8 h-8 bg-cyan-400/30 border border-cyan-300/50 rounded-xl flex items-center justify-center shadow-lg">
+                    <LogOut className="w-5 h-5 text-white" />
+                  </div>
+                  EXIT GAME?
+                </h3>
+                <p className="text-slate-300 text-sm mb-4">
+                  You are about to leave this room. Any unsaved turn progress may be lost.
+                </p>
+                <div className="space-y-2.5">
+                  <button
+                    onClick={handleConfirmExit}
+                    className="w-full py-2.5 bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-400 hover:to-red-500 text-white font-black rounded-lg border border-rose-300/40 transition-all shadow-[0_8px_24px_rgba(244,63,94,0.35)]"
+                  >
+                    YES, EXIT
+                  </button>
+                  <button
+                    onClick={() => setShowExitModal(false)}
+                    className="w-full py-2.5 bg-slate-800/90 hover:bg-slate-700 text-slate-100 font-bold rounded-lg border border-slate-500/50 transition-all"
+                  >
+                    STAY IN GAME
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
         {showBluffModal && (
           <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-3">
             <div className="bg-gradient-to-br from-slate-900/95 via-slate-900 to-slate-950 rounded-2xl p-4 md:p-5 max-w-sm w-full border border-cyan-300/35 shadow-[0_20px_55px_rgba(0,0,0,0.65)] relative overflow-hidden">
@@ -1815,56 +1834,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
     </div>
   );
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 

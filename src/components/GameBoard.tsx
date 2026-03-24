@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Player, GameRoom, CardType, CARDS } from '../lib/supabase';
 import { getCardIcon } from '../lib/gameLogic';
 import GameCard from './GameCard';

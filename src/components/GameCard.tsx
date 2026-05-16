@@ -1,4 +1,4 @@
-import { CardType, CARDS } from '../lib/supabase';
+import { CardType, CARDS } from '@/src/lib/supabase';
 
 interface GameCardProps {
   card: CardType;

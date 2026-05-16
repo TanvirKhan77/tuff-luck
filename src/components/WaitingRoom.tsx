@@ -1,6 +1,7 @@
+'use client';
 import { useState } from 'react';
 import { Copy, Check, Crown, Users } from 'lucide-react';
-import { Player } from '../lib/supabase';
+import { Player } from '@/src/lib/supabase';
 
 interface WaitingRoomProps {
   roomCode: string;

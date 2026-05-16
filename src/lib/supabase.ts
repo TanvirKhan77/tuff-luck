@@ -1,17 +1,10 @@
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-
-// Debug environment variables
-console.log('Supabase URL:', supabaseUrl ? 'Set' : 'Missing');
-console.log('Supabase Anon Key:', supabaseAnonKey ? 'Set' : 'Missing');
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 
 if (!supabaseUrl || !supabaseAnonKey) {
   console.error('Missing Supabase environment variables!');
-  console.error('Please create a .env file with:');
-  console.error('VITE_SUPABASE_URL=your_supabase_project_url');
-  console.error('VITE_SUPABASE_ANON_KEY=your_supabase_anon_key');
 }
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
@@ -58,13 +51,12 @@ export interface GameRoom {
     currentPlayerIndex?: number;
     duelists?: string[];
     actions?: any[];
-    // NEW: Pair-based duel scheduling
-    duel_schedule?: string[][][];     // array of rounds; each round is array of [idA,idB]
-    duel_round_index?: number;        // current round index (0-based)
-    duel_pairs?: string[][];          // current round pairs
-    pairs_resolved?: string[][];      // resolved pairs this round
-    tiebreaker?: boolean;             // when true, duel is a tie-breaker among top players
-    tie_group?: string[];             // ids in current tie group
+    duel_schedule?: string[][][];
+    duel_round_index?: number;
+    duel_pairs?: string[][];
+    pairs_resolved?: string[][];
+    tiebreaker?: boolean;
+    tie_group?: string[];
   };
   pot: number;
   created_at: string;

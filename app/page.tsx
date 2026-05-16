@@ -37,6 +37,8 @@ import GameLogSidebar from '@/src/components/game/GameLogSidebar';
 import HandPanel from '@/src/components/game/HandPanel';
 import ActionModal from '@/src/components/game/ActionModal';
 import { StealCardModal, CardLossModal, ExitModal, BluffConfirmModal } from '@/src/components/game/CardSelectionModal';
+import PlayerStatusBar from '@/src/components/game/PlayerStatusBar';
+import { useSoundEffects } from '@/src/hooks/useSoundEffects';
 import { ChevronLeft, ChevronRight, Trophy, Shield, TrendingUp } from 'lucide-react';
 
 type AppState = 'lobby' | 'waiting' | 'playing';
@@ -118,6 +120,8 @@ export default function Home() {
   const [viewportWidth, setViewportWidth] = useState(1280);
   const [leftSidebarOpen, setLeftSidebarOpen] = useState(true);
   const [rightSidebarOpen, setRightSidebarOpen] = useState(true);
+
+  const sfx = useSoundEffects();
 
   // ── Derived Values (from GameBoard.tsx) ──
   const showDialog = (dialog: {
@@ -439,23 +443,6 @@ export default function Home() {
           const nextFinancialState = moveMoneyToInsurance(currentPlayer, insuranceAmount);
           await persistFinancialState(currentPlayer.id, nextFinancialState);
           newActions = [...existingActions, { ...action, claimedCard: action.claimedCard || '4', amount: nextFinancialState.amount, ts: Date.now() }];
-          const insurerId = currentPlayer.id;
-          setTimeout(async () => {
-            try {
-              const { data: roomLatest } = await supabase
-                .from('game_rooms').select('id, current_phase').eq('id', gameRoom.id).single();
-              const actions = roomLatest?.current_phase?.actions || [];
-              const lastInsuranceIdx = [...actions].reduceRight(
-                (pos: number, a: any, idx: number) => pos !== -1 ? pos : (a.type === 'insurance' && a.playerId === insurerId) ? idx : -1, -1
-              );
-              if (lastInsuranceIdx === -1) return;
-              const afterInsurance = actions.slice(lastInsuranceIdx + 1);
-              const insuranceResolved = afterInsurance.some(
-                (a: any) => (a.type === 'call_bluff' && a.context === 'insurance' && typeof a.wasCorrect !== 'undefined') || a.type === 'ignore_insurance'
-              );
-              if (!insuranceResolved) { await handleGameAction({ type: 'ignore_insurance', playerId: insurerId }); }
-            } catch { /* silent */ }
-          }, 5000);
         } else { newActions = [...existingActions, action]; }
         break;
       }
@@ -1058,12 +1045,126 @@ export default function Home() {
     return () => clearTimeout(timer);
   }, [callBluffContextAction, phaseActions, currentPlayer?.id]);
 
+  // Auto-resolve tax: if taxed and no response in 30s, auto-pay
+  useEffect(() => {
+    if (!callBluffContextAction || callBluffContextAction.type !== 'tax') return;
+    const resolved = phaseActions.some(
+      (a: any) => (a.type === 'pay_tax' && a.playerId === currentPlayer?.id) ||
+        (a.type === 'block_tax' && a.playerId === currentPlayer?.id) ||
+        (a.type === 'call_bluff' && a.playerId === currentPlayer?.id && (a.context === 'tax' || a.context === 'block_tax'))
+    );
+    if (resolved) return;
+    const timer = setTimeout(() => { handleGameAction({ type: 'pay_tax', playerId: currentPlayer?.id }); }, 30000);
+    return () => clearTimeout(timer);
+  }, [callBluffContextAction, phaseActions, currentPlayer?.id]);
+
+  // Auto-resolve tax blocks: if taxer hasn't responded to block_tax in 30s, auto-ignore_blocks
+  useEffect(() => {
+    if (pendingTaxBlocks.length === 0) return;
+    const timer = setTimeout(() => { handleGameAction({ type: 'ignore_blocks', playerId: currentPlayer?.id }); }, 30000);
+    return () => clearTimeout(timer);
+  }, [pendingTaxBlocks, currentPlayer?.id]);
+
+  // Auto-resolve lawsuit: if sued and no response in 30s, auto-accept
+  useEffect(() => {
+    if (!callBluffContextAction || callBluffContextAction.type !== 'lawsuit') return;
+    const resolved = phaseActions.some(
+      (a: any) => (a.type === 'call_bluff' && a.context === 'lawsuit' && a.playerId === currentPlayer?.id) ||
+        (a.type === 'ignore_lawsuit' && a.playerId === currentPlayer?.id)
+    );
+    if (resolved) return;
+    const timer = setTimeout(() => { handleGameAction({ type: 'ignore_lawsuit', playerId: currentPlayer?.id }); }, 30000);
+    return () => clearTimeout(timer);
+  }, [callBluffContextAction, phaseActions, currentPlayer?.id]);
+
+  // Auto-resolve steal: if targeted by steal and no response in 30s, auto-accept
+  useEffect(() => {
+    if (!callBluffContextAction || callBluffContextAction.type !== 'steal') return;
+    const resolved = phaseActions.some(
+      (a: any) => (a.type === 'call_bluff' && a.context === 'steal' && a.playerId === currentPlayer?.id) ||
+        (a.type === 'accept_steal' && a.playerId === currentPlayer?.id)
+    );
+    if (resolved) return;
+    const timer = setTimeout(() => { handleGameAction({ type: 'accept_steal', playerId: currentPlayer?.id, thiefId: callBluffContextAction.playerId }); }, 30000);
+    return () => clearTimeout(timer);
+  }, [callBluffContextAction, phaseActions, currentPlayer?.id]);
+
+  // Auto-submit duel card: if in duel and haven't submitted in 30s, auto-pick random card
+  useEffect(() => {
+    if (currentPhase !== 'duel') return;
+    const pairs = gameRoom?.current_phase?.duel_pairs || [];
+    const myPair = pairs.find((pair: string[]) => pair.includes(currentPlayer?.id || ''));
+    if (!myPair) return;
+    const alreadySubmitted = phaseActions.some((a: any) => a.type === 'duel_card' && a.playerId === currentPlayer?.id);
+    if (alreadySubmitted) return;
+    const otherPlayer = myPair.find((id: string) => id !== currentPlayer?.id);
+    if (!otherPlayer) return;
+    const timer = setTimeout(() => {
+      const myCards = currentPlayer?.cards || [];
+      if (myCards.length === 0) return;
+      const randomCard = myCards[Math.floor(Math.random() * myCards.length)];
+      handleGameAction({ type: 'duel_card', playerId: currentPlayer?.id, card: randomCard });
+    }, 30000);
+    return () => clearTimeout(timer);
+  }, [currentPhase, gameRoom?.current_phase?.duel_pairs, phaseActions, currentPlayer?.id, currentPlayer?.cards]);
+
+  // ── Sound effects triggers ──
+  useEffect(() => {
+    if (isMyTurn && currentPhase !== 'duel' && currentPhase !== 'finished') {
+      sfx.playTurnStart();
+    }
+  }, [isMyTurn, currentPhase]);
+
+  useEffect(() => {
+    if (currentPhase === 'finished') {
+      sfx.playGameOver();
+    }
+  }, [currentPhase]);
+
+  useEffect(() => {
+    if (bluffResultDialog) {
+      if (bluffResultDialog.wasCorrect) sfx.playBluffCorrect();
+      else sfx.playBluffWrong();
+    }
+  }, [bluffResultDialog]);
+
+  useEffect(() => {
+    if (duelResultDialog) {
+      if (duelResultDialog.winnerName === 'DRAW') {
+        sfx.playNotification();
+      } else if (duelResultDialog.winnerName === currentPlayer?.player_name) {
+        sfx.playDuelWin();
+      } else if (duelResultDialog.loserName === currentPlayer?.player_name) {
+        sfx.playDuelLose();
+      } else {
+        sfx.playNotification();
+      }
+    }
+  }, [duelResultDialog]);
+
+  useEffect(() => {
+    const lastAction = phaseActions[phaseActions.length - 1];
+    if (!lastAction) return;
+    const ACTION_SOUNDS: Record<string, () => void> = {
+      tax: sfx.playCardPlay,
+      insurance: sfx.playCardPlay,
+      bribe: sfx.playCardPlay,
+      lawsuit: sfx.playCardPlay,
+      steal: sfx.playCardPlay,
+      invest: sfx.playCardPlay,
+      chicken_out: sfx.playCardPlay,
+      duel_start: sfx.playDuelStart,
+    };
+    const soundFn = ACTION_SOUNDS[lastAction.type];
+    if (soundFn) soundFn();
+  }, [phaseActions]);
+
   // Auto-process steal card selection after last action changes
   useEffect(() => {
     const phaseActions = gameRoom?.current_phase?.actions || [];
     const lastAction = phaseActions[phaseActions.length - 1];
     const actionKey = lastAction
-      ? `${phaseActions.length - 1}:${lastAction.type}:${lastAction.playerId ?? ''}:${lastAction.targetPlayerId ?? ''}:${lastAction.targetId ?? ''}:${lastAction.context ?? ''}:${String(lastAction.wasCorrect ?? '')}:${lastAction.thiefId ?? ''}`
+      ? `${phaseActions.length - 1}:${lastAction.type}:${lastAction.playerId ?? ''}:${lastAction.targetPlayerId ?? ''}:${lastAction.targetId ?? ''}:${lastAction.context ?? ''}:${String(lastAction.wasCorrect ?? '')}:${lastAction.thiefId ?? ''}:${lastAction.timestamp ?? lastAction.ts ?? Date.now()}`
       : '';
     if (!lastAction || actionKey === lastProcessedActionKey) return;
 
@@ -1392,6 +1493,19 @@ export default function Home() {
 
           <div className="px-2 sm:px-3 md:px-5 flex-1 flex flex-col">
           <div className="h-4" />
+
+          {/* Player Status Bar */}
+          <div className="mb-2 bg-slate-900/40 backdrop-blur border border-slate-700/30 rounded-lg py-1 px-2">
+            <PlayerStatusBar
+              players={players}
+              currentPlayer={currentPlayer}
+              currentPhase={currentPhase}
+              isMyTurn={isMyTurn}
+              currentTurnPlayer={currentTurnPlayer}
+              phaseActions={phaseActions}
+              duelPairs={gameRoom?.current_phase?.duel_pairs || []}
+            />
+          </div>
 
           {/* Bluff/Action Banner */}
           <BluffBanner

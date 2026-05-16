@@ -492,9 +492,9 @@ function App() {
       }
 
       case 'insurance': {
-        const insuranceAmount = action.amount || 0;
+        const insuranceAmount = 100;
         const available = getAvailableMoney(currentPlayer);
-        if (insuranceAmount > 0 && insuranceAmount <= available) {
+        if (available >= insuranceAmount) {
           await supabase
             .from('players')
             .update({

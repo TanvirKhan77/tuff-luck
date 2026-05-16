@@ -32,7 +32,6 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   const [showExitModal, setShowExitModal] = useState(false);
   const [investAmount, setInvestAmount] = useState<number>(100);
   const [investTarget, setInvestTarget] = useState<string | null>(null);
-  const [insuranceAmount, setInsuranceAmount] = useState<number>(0);
   const [pendingAction, setPendingAction] = useState<any>(null);
   const [showCardSelection, setShowCardSelection] = useState(false);
   const [availableCards, setAvailableCards] = useState<CardType[]>([]);
@@ -55,6 +54,7 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
   const [allInvestActions, setAllInvestActions] = useState<any[]>([]);
   const [isHandCollapsed, setIsHandCollapsed] = useState(false);
   const [handMode, setHandMode] = useState<'claim' | 'bluff'>('claim');
+  const FIXED_INSURANCE_AMOUNT = 100;
   const copyRoomCode = async () => {
     await navigator.clipboard.writeText(room.code);
     setRoomCodeCopied(true);
@@ -574,8 +574,8 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
         break;
 
       case 'insurance':
-        if (claimedCard === '4' && insuranceAmount > 0 && insuranceAmount <= currentPlayer.money) {
-          action.amount = insuranceAmount;
+        if (claimedCard === '4' && getAvailableMoney(currentPlayer) >= FIXED_INSURANCE_AMOUNT) {
+          action.amount = FIXED_INSURANCE_AMOUNT;
           onAction(action);
         }
         break;
@@ -1017,33 +1017,23 @@ export default function GameBoard({ room, players, currentPlayer, onAction, card
                   <div className="space-y-2">
                     <div className="min-w-0">
                       <label className="block text-sm font-semibold text-slate-300 mb-2">
-                        AMOUNT TO SECURE
+                        INSURANCE (FIXED)
                       </label>
-                      <input
-                        type="number"
-                        min="1"
-                        max={currentPlayer.money}
-                        value={insuranceAmount}
-                        onChange={(e) => setInsuranceAmount(Math.max(1, Math.min(currentPlayer.money, parseInt(e.target.value) || 0)))}
-                        onKeyDown={(e) => e.key === 'Enter' && insuranceAmount > 0 && insuranceAmount <= currentPlayer.money && handleAction('insurance')}
-                        placeholder="Enter amount"
-                        className="w-full px-4 py-2 bg-slate-900/95 border border-cyan-300/30 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-cyan-300 focus:ring-2 focus:ring-cyan-400/20 transition-colors"
-                      />
                       <div className="text-xs text-slate-400 mt-1">
-                        Available: ${currentPlayer.money}
+                        You can only secure a fixed amount of ${FIXED_INSURANCE_AMOUNT}. Available unsecured: ${Math.max(0, getAvailableMoney(currentPlayer))}
                       </div>
                     </div>
 
-                    {insuranceAmount > 0 && insuranceAmount <= currentPlayer.money ? (
+                    {getAvailableMoney(currentPlayer) >= FIXED_INSURANCE_AMOUNT ? (
                       <button
                         onClick={() => handleAction('insurance')}
                         className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/35 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]"
                       >
-                        SECURE ${insuranceAmount}
+                        SECURE $100
                       </button>
                     ) : (
                       <div className="text-red-400 text-sm text-center">
-                        Enter a valid amount to secure
+                        You need at least $100 unsecured money to use Insurer.
                       </div>
                     )}
                   </div>

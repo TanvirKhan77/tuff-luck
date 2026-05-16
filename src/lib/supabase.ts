@@ -25,12 +25,12 @@ export interface Card {
 }
 
 export const CARDS: Record<CardType, Card> = {
-  'K': { type: 'K', name: 'SHARK', description: 'Tax all players $25 (can be blocked by another Shark)' },
-  'Q': { type: 'Q', name: 'BRIBE', description: 'Break insurance ($25) or Match Fix duel' },
-  'J': { type: 'J', name: 'BOOKIE', description: 'Invest any amount in duel outcomes' },
-  'A': { type: 'A', name: 'LAWYER', description: 'Lawsuit for 50% of unprotected money ($25)' },
-  '7': { type: '7', name: 'REBEL', description: 'Steal another player\'s hand' },
-  '4': { type: '4', name: 'INSURER', description: 'Secure $100 from taxes and lawsuits' }
+  'K': { type: 'K', name: 'Count Taxula', description: 'Charge every other player $25 tax.' },
+  'Q': { type: 'Q', name: 'Lady Bribesworth', description: 'Pay $25 to remove $100 of insured money.' },
+  'J': { type: 'J', name: 'Parlay DuPont', description: 'Bet on an upcoming duel.' },
+  'A': { type: 'A', name: 'Crude Law', description: 'Pay $25 to force a player to lose 50% of uninsured money.' },
+  '7': { type: '7', name: 'Captain Rosebeard', description: 'Seize another player\'s hand and keep any two cards.' },
+  '4': { type: '4', name: 'Merchantstein', description: 'Insure $100 from your stack.' }
 };
 
 export interface Player {

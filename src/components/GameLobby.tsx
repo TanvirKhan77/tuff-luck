@@ -6,24 +6,12 @@ interface GameLobbyProps {
   onJoinGame: (playerName: string, roomCode: string) => void;
   joinError?: string;
   onClearJoinError: () => void;
-  onEmailSignUp: (email: string, password: string) => void;
-  onEmailSignIn: (email: string, password: string) => void;
-  onSignOut: () => void;
-  onResendConfirmation: (email: string) => void;
-  authUser: any | null;
 }
 
-export default function GameLobby({ onCreateGame, onJoinGame, joinError, onClearJoinError, onEmailSignUp, onEmailSignIn, onSignOut, onResendConfirmation, authUser }: GameLobbyProps) {
+export default function GameLobby({ onCreateGame, onJoinGame, joinError, onClearJoinError }: GameLobbyProps) {
   const [playerName, setPlayerName] = useState('');
   const [roomCode, setRoomCode] = useState('');
   const [isJoining, setIsJoining] = useState(false);
-
-  // Auth form state
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [isAuthLoading, setIsAuthLoading] = useState(false);
-  const [lastAuthAttempt, setLastAuthAttempt] = useState<number>(0);
-  const [showResendConfirmation, setShowResendConfirmation] = useState(false);
 
   const handleCreate = () => {
     if (playerName.trim()) {
@@ -36,66 +24,6 @@ export default function GameLobby({ onCreateGame, onJoinGame, joinError, onClear
       onJoinGame(playerName.trim(), roomCode.trim().toUpperCase());
     }
   };
-
-  const handleEmailSignUp = async () => {
-    const now = Date.now();
-    if (now - lastAuthAttempt < 5000) {
-      alert('Please wait a few seconds before trying again.');
-      return;
-    }
-
-    setIsAuthLoading(true);
-    setLastAuthAttempt(now);
-
-    try {
-      await onEmailSignUp(email, password);
-    } finally {
-      setIsAuthLoading(false);
-    }
-  };
-
-  const handleEmailSignIn = async () => {
-    const now = Date.now();
-    if (now - lastAuthAttempt < 5000) {
-      alert('Please wait a few seconds before trying again.');
-      return;
-    }
-
-    setIsAuthLoading(true);
-    setLastAuthAttempt(now);
-    setShowResendConfirmation(false);
-
-    try {
-      await onEmailSignIn(email, password);
-    } catch (error: any) {
-      if (error?.message?.includes('Email not confirmed')) {
-        setShowResendConfirmation(true);
-      }
-    } finally {
-      setIsAuthLoading(false);
-    }
-  };
-
-  const handleResendConfirmation = async () => {
-    if (!email.trim()) {
-      alert('Please enter your email address first.');
-      return;
-    }
-
-    setIsAuthLoading(true);
-    try {
-      await onResendConfirmation(email);
-      setShowResendConfirmation(false);
-    } finally {
-      setIsAuthLoading(false);
-    }
-  };
-
-  void onSignOut;
-  void authUser;
-  void handleEmailSignUp;
-  void handleEmailSignIn;
-  void handleResendConfirmation;
 
   return (
     <div className="game-shell min-h-screen flex items-center justify-center p-4">

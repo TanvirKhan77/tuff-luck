@@ -1,6 +1,26 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase, GameRoom, Player, CardType } from './lib/supabase';
-import { generateRoomCode, dealCards, generateFreshCards, generateDuelSchedule } from './lib/gameLogic';
+import {
+  CARD_RULES,
+  canAffordFromTotal,
+  countMatchingCards,
+  dealCards,
+  filterPlayableDuelPairs,
+  generateDuelSchedule,
+  generateFreshCards,
+  generateRoomCode,
+  getPairKey,
+  getUpcomingDuelPairs,
+  getUninsuredMoney,
+  moveMoneyToInsurance,
+  payBank,
+  receiveFromBank,
+  releaseInvestment,
+  removeOneCardForPenalty,
+  removeInsurance,
+  replaceClaimedCardsInHand,
+  reserveInvestment
+} from './lib/gameLogic';
 import GameLobby from './components/GameLobby';
 import WaitingRoom from './components/WaitingRoom';
 import GameBoard from './components/GameBoard';
@@ -13,9 +33,6 @@ function App() {
   const [gameRoom, setGameRoom] = useState<GameRoom | null>(null);
   const [players, setPlayers] = useState<Player[]>([]);
   const [currentPlayer, setCurrentPlayer] = useState<Player | null>(null);
-
-  // Auth session state
-  const [authUser, setAuthUser] = useState<any>(null);
 
   // Dialog state
   const [activeDialog, setActiveDialog] = useState<{
@@ -76,60 +93,26 @@ function App() {
     setActiveDialog(dialog);
   };
 
-  useEffect(() => {
-    // Initialize auth session
-    supabase.auth.getUser().then(({ data }) => {
-      setAuthUser(data.user ?? null);
-    });
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setAuthUser(session?.user ?? null);
-    });
-    return () => {
-      subscription.unsubscribe();
-    };
-  }, []);
-
   const handleClearJoinError = () => {
     setJoinError('');
   };
 
-  const handleEmailSignUp = async (email: string, password: string) => {
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-    });
-    if (error) {
-      console.error('Sign up error:', error);
-    }
-  };
+  const loadPlayers = useCallback(async (roomId?: string) => {
+    const id = roomId || gameRoom?.id;
+    if (!id) return;
 
-  const handleEmailSignIn = async (email: string, password: string) => {
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
-    if (error) {
-      console.error('Sign in error:', error);
-      throw error;
-    }
-  };
+    const { data } = await supabase
+      .from('players')
+      .select('*')
+      .eq('game_room_id', id)
+      .order('player_index', { ascending: true });
 
-  const handleSignOut = async () => {
-    const { error } = await supabase.auth.signOut();
-    if (error) {
-      console.error('Sign out error:', error);
+    if (data) {
+      setPlayers(data);
+      const current = data.find(p => p.id === currentPlayerId);
+      if (current) setCurrentPlayer(current);
     }
-  };
-
-  const handleResendConfirmation = async (email: string) => {
-    const { error } = await supabase.auth.resend({
-      type: 'signup',
-      email,
-    });
-    if (error) {
-      console.error('Resend confirmation error:', error);
-    }
-  };
+  }, [gameRoom?.id, currentPlayerId]);
 
   useEffect(() => {
     if (!gameRoom) return;
@@ -170,7 +153,7 @@ function App() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [gameRoom?.id, appState]);
+  }, [gameRoom, appState, loadPlayers]);
 
   useEffect(() => {
     if (!gameRoom || !currentPlayer) return;
@@ -208,24 +191,7 @@ function App() {
       });
       setLastShownDuelResultCount(actions.length);
     }
-  }, [gameRoom?.current_phase?.actions, gameRoom?.status, currentPlayer?.id, players, lastShownDuelStartIndex, lastShownDuelResultCount]);
-
-  const loadPlayers = async (roomId?: string) => {
-    const id = roomId || gameRoom?.id;
-    if (!id) return;
-
-    const { data } = await supabase
-      .from('players')
-      .select('*')
-      .eq('game_room_id', id)
-      .order('player_index', { ascending: true });
-
-    if (data) {
-      setPlayers(data);
-      const current = data.find(p => p.id === currentPlayerId);
-      if (current) setCurrentPlayer(current);
-    }
-  };
+  }, [gameRoom, gameRoom?.current_phase?.actions, gameRoom?.status, currentPlayer, currentPlayer?.id, players, lastShownDuelStartIndex, lastShownDuelResultCount]);
 
   // Rehydrate currentPlayer whenever players or currentPlayerId changes
   useEffect(() => {
@@ -416,6 +382,11 @@ function App() {
     if (!gameRoom || players.length < 2) return;
 
     const hands = dealCards(players.length);
+    const duelSchedule = generateDuelSchedule(players.map((player) => player.id));
+    const playableOpeningPairs = filterPlayableDuelPairs(
+      duelSchedule[0] || [],
+      players.filter((player) => player.is_active).map((player) => player.id)
+    );
 
     for (let i = 0; i < players.length; i++) {
       await supabase
@@ -431,12 +402,92 @@ function App() {
         current_phase: {
           round: 1,
           phase: 'transaction',
-          currentPlayerIndex: 0
+          currentPlayerIndex: 0,
+          duel_schedule: duelSchedule,
+          duel_round_index: 0,
+          duel_pairs: playableOpeningPairs,
+          pairs_resolved: [],
+          actions: []
         }
       })
       .eq('id', gameRoom.id);
 
     setAppState('playing');
+  };
+
+  const persistCardsAndActiveState = async (player: Player, cards: CardType[]) => {
+    const isStillActive = cards.length > 0;
+
+    await supabase
+      .from('players')
+      .update({
+        cards,
+        is_active: isStillActive
+      })
+      .eq('id', player.id);
+
+    return {
+      ...player,
+      cards,
+      is_active: isStillActive
+    };
+  };
+
+  const applyBluffPenalty = async (player: Player) => {
+    if (canAffordFromTotal(player, 100, { allowInsured: true })) {
+      const penaltyState = payBank(player, 100, { allowInsured: true });
+      await supabase
+        .from('players')
+        .update({
+          money: penaltyState.money,
+          insurance_amount: penaltyState.insurance_amount,
+          invested_amount: penaltyState.invested_amount
+        })
+        .eq('id', player.id);
+
+      return {
+        player: {
+          ...player,
+          ...penaltyState
+        },
+        lostMoney: true,
+        lostCard: false,
+        lostCardType: null as CardType | null,
+        eliminated: false
+      };
+    }
+
+    const cardPenalty = removeOneCardForPenalty(player.cards || []);
+    const updatedPlayer = await persistCardsAndActiveState(player, cardPenalty.cards);
+
+    return {
+      player: updatedPlayer,
+      lostMoney: false,
+      lostCard: true,
+      lostCardType: cardPenalty.removedCard,
+      eliminated: updatedPlayer.cards.length === 0
+    };
+  };
+
+  const replaceRevealedClaimedCard = async (player: Player, claimedCard: CardType, claimCount = 1) => {
+    const availableCopies = countMatchingCards(player.cards || [], claimedCard);
+    const cardsToReplace = Math.min(Math.max(claimCount, 1), availableCopies);
+
+    if (cardsToReplace === 0) {
+      return {
+        player,
+        replacementCards: [] as CardType[]
+      };
+    }
+
+    const replacementCards = generateFreshCards(cardsToReplace);
+    const nextCards = replaceClaimedCardsInHand(player.cards || [], claimedCard, replacementCards);
+    const updatedPlayer = await persistCardsAndActiveState(player, nextCards);
+
+    return {
+      player: updatedPlayer,
+      replacementCards
+    };
   };
 
   const handleGameAction = async (action: any) => {
@@ -450,7 +501,102 @@ function App() {
     });
 
     const getAvailableMoney = (player: Player) => {
-      return player.money - player.insurance_amount - player.invested_amount;
+      return getUninsuredMoney(player);
+    };
+
+    const persistFinancialState = async (
+      playerId: string,
+      financialState: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>
+    ) => {
+      const playerFinancialColumns = {
+        money: financialState.money,
+        insurance_amount: financialState.insurance_amount,
+        invested_amount: financialState.invested_amount
+      };
+
+      await supabase
+        .from('players')
+        .update(playerFinancialColumns)
+        .eq('id', playerId);
+    };
+
+    const getPlayablePairsForRound = (schedule: string[][][], roundIndex: number, roster: Player[]) =>
+      filterPlayableDuelPairs(
+        schedule[roundIndex] || [],
+        roster.filter((player) => player.is_active).map((player) => player.id)
+      );
+
+    const finalizeGameRoom = async (phase: any, actionsForFinish: any[]) => {
+      const { data: latestRoomPlayers } = await supabase
+        .from('players')
+        .select('*')
+        .eq('game_room_id', gameRoom.id);
+
+      const rankedPlayers = [...((latestRoomPlayers as Player[] | null) || players)].sort(
+        (a, b) => (b.money ?? 0) - (a.money ?? 0) || (a.player_index ?? 0) - (b.player_index ?? 0)
+      );
+      const finalWinner = rankedPlayers[0] || null;
+
+      const hasGameFinishedAction = actionsForFinish.some((entry: any) => entry.type === 'game_finished');
+      const finalActions = hasGameFinishedAction
+        ? actionsForFinish
+        : [
+            ...actionsForFinish,
+            {
+              type: 'game_finished',
+              winnerId: finalWinner?.id ?? null,
+              winnerName: finalWinner?.player_name ?? 'No Winner',
+              winnerMoney: finalWinner?.money ?? 0
+            }
+          ];
+
+      await supabase
+        .from('game_rooms')
+        .update({
+          status: 'finished',
+          current_phase: {
+            ...phase,
+            winner: finalWinner?.id ?? null,
+            actions: finalActions
+          }
+        })
+        .eq('id', gameRoom.id);
+    };
+
+    const advanceAfterDuelRound = async (phase: any, actionsAfterRound: any[], completedRoundIndex: number) => {
+      const schedule: string[][][] = phase.duel_schedule || [];
+      const nextRoundIndex = completedRoundIndex + 1;
+
+      if (nextRoundIndex >= schedule.length) {
+        await finalizeGameRoom(phase, actionsAfterRound);
+        return;
+      }
+
+      const { data: latestPlayersForRound } = await supabase
+        .from('players')
+        .select('*')
+        .eq('game_room_id', gameRoom.id)
+        .order('player_index', { ascending: true });
+
+      const latestRoster = (latestPlayersForRound as Player[] | null) || players;
+      const nextPairs = getPlayablePairsForRound(schedule, nextRoundIndex, latestRoster);
+
+      await supabase
+        .from('game_rooms')
+        .update({
+          status: 'transaction_1',
+          current_phase: {
+            round: nextRoundIndex + 1,
+            phase: 'transaction',
+            currentPlayerIndex: 0,
+            duel_schedule: schedule,
+            duel_round_index: nextRoundIndex,
+            duel_pairs: nextPairs,
+            pairs_resolved: [],
+            actions: actionsAfterRound
+          }
+        })
+        .eq('id', gameRoom.id);
     };
 
     // Track phase actions in room so all clients see prompts
@@ -459,12 +605,13 @@ function App() {
 
     switch (action.type) {
       case 'tax': {
+        const taxPerPlayer = action.claimCount === 2 ? 50 : 25;
         const charges: Record<string, number> = {};
 
         for (const player of players) {
           if (player.id !== action.playerId && player.is_active) {
             const available = getAvailableMoney(player);
-            const taxAmount = Math.min(25, available);
+            const taxAmount = Math.min(taxPerPlayer, available);
             charges[player.id] = taxAmount;
             // Don't deduct money yet - wait for player response
           }
@@ -478,8 +625,8 @@ function App() {
           if (chargedPlayer && chargeAmount > 0 && chargedPlayer.id === currentPlayerId) {
             showDialog({
               type: 'tax',
-              title: 'TAXED BY SHARK!',
-              message: `${players.find(p => p.id === action.playerId)?.player_name} (Shark) is taxing you $${chargeAmount}! Choose your response.`,
+              title: 'TAXED BY COUNT TAXULA!',
+              message: `${players.find(p => p.id === action.playerId)?.player_name} (${CARD_RULES.K.name}) is taxing you $${chargeAmount}! Choose your response.`,
               targetPlayer: chargedPlayer.player_name,
               amount: chargeAmount
             });
@@ -487,27 +634,21 @@ function App() {
         }
 
         // Persist tax action with charges map (but don't deduct money yet)
-        newActions = [...existingActions, { ...action, charges }];
+        newActions = [...existingActions, { ...action, amount: taxPerPlayer, charges }];
         break;
       }
 
       case 'insurance': {
-        const insuranceAmount = 100;
-        const available = getAvailableMoney(currentPlayer);
-        if (available >= insuranceAmount) {
-          await supabase
-            .from('players')
-            .update({
-              money: currentPlayer.money - insuranceAmount,
-              insurance_amount: currentPlayer.insurance_amount + insuranceAmount
-            })
-            .eq('id', currentPlayer.id);
+        const insuranceAmount = action.claimCount === 2 ? 200 : 100;
+        if (getAvailableMoney(currentPlayer) >= insuranceAmount) {
+          const nextFinancialState = moveMoneyToInsurance(currentPlayer, insuranceAmount);
+          await persistFinancialState(currentPlayer.id, nextFinancialState);
 
           // Persist insurance with claimedCard and timestamp for bluff UI/logic
           newActions = [...existingActions, {
             ...action,
             claimedCard: action.claimedCard || '4',
-            amount: insuranceAmount,
+            amount: nextFinancialState.amount,
             ts: Date.now()
           }];
 
@@ -545,7 +686,7 @@ function App() {
                 // Trigger ignore to resolve insurance and advance turn
                 await handleGameAction({ type: 'ignore_insurance', playerId: insurerId });
               }
-            } catch (_e) {
+            } catch {
               // Silently ignore timer errors
             }
           }, 5000);
@@ -558,24 +699,60 @@ function App() {
 
       case 'bribe':
         // Q: Break insurance ($25) - unsecure insured funds back to money
-        const bribeTarget = players.find(p => p.id === action.targetId);
+        const bribeTargetIds = Array.isArray(action.targetIds) && action.targetIds.length > 0
+          ? action.targetIds
+          : action.targetId
+            ? [action.targetId]
+            : [];
+        const uniqueBribeTargetIds = [...new Set(bribeTargetIds)];
+        const bribeTargets = uniqueBribeTargetIds
+          .map((playerId) => players.find((player) => player.id === playerId))
+          .filter(Boolean) as Player[];
         const attacker = players.find(p => p.id === action.playerId);
-        if (bribeTarget && attacker && attacker.money >= 25) {
-          const insured = bribeTarget.insurance_amount || 0;
+        const bribeCost = action.claimCount === 2 ? 50 : 25;
+        const isValidBribeSelection = action.claimCount === 2
+          ? (
+              (uniqueBribeTargetIds.length === 1 &&
+                bribeTargets.length === 1 &&
+                bribeTargets[0].id !== attacker?.id &&
+                (bribeTargets[0].insurance_amount || 0) >= 200) ||
+              (uniqueBribeTargetIds.length === 2 &&
+                bribeTargets.length === 2 &&
+                bribeTargets.every((target) => target.id !== attacker?.id && (target.insurance_amount || 0) >= 100))
+            )
+          : (
+              uniqueBribeTargetIds.length === 1 &&
+              bribeTargets.length === 1 &&
+              bribeTargets[0].id !== attacker?.id &&
+              (bribeTargets[0].insurance_amount || 0) >= 100
+            );
+        if (isValidBribeSelection && attacker && canAffordFromTotal(attacker, bribeCost, { allowInsured: false })) {
+          const bribeBreakdown: Record<string, number> = {};
 
-          if (insured > 0) {
-            // Unsecure: move insured funds back to available money
-            await supabase
-              .from('players')
-              .update({ money: bribeTarget.money + insured, insurance_amount: 0 })
-              .eq('id', bribeTarget.id);
-
-            // Charge bribe fee to attacker
-            await supabase
-              .from('players')
-              .update({ money: attacker.money - 25 })
-              .eq('id', attacker.id);
+          if (action.claimCount === 2) {
+            if (uniqueBribeTargetIds.length === 1) {
+              const target = bribeTargets[0];
+              bribeBreakdown[target.id] = Math.min(target.insurance_amount || 0, 200);
+            } else {
+              for (const target of bribeTargets.slice(0, 2)) {
+                bribeBreakdown[target.id] = Math.min(target.insurance_amount || 0, 100);
+              }
+            }
+          } else {
+            const target = bribeTargets[0];
+            bribeBreakdown[target.id] = Math.min(target.insurance_amount || 0, 100);
           }
+
+          for (const target of bribeTargets) {
+            const removedInsurance = bribeBreakdown[target.id] || 0;
+            if (removedInsurance > 0) {
+              const targetFinancialState = removeInsurance(target, removedInsurance);
+              await persistFinancialState(target.id, targetFinancialState);
+            }
+          }
+
+          const attackerFinancialState = payBank(attacker, bribeCost, { allowInsured: false });
+          await persistFinancialState(attacker.id, attackerFinancialState);
 
           // Persist bribe for history and bluff
           newActions = [
@@ -583,9 +760,11 @@ function App() {
             {
               ...action,
               // claimedCard is already 'Q' from UI
-              fee: insured > 0 ? 25 : 0,
-              unsecure_amount: insured,
-              targetPlayerName: bribeTarget.player_name,
+              fee: bribeCost,
+              bribeBreakdown,
+              targetIds: uniqueBribeTargetIds,
+              targetId: uniqueBribeTargetIds[0],
+              targetPlayerName: bribeTargets.map((target) => target.player_name).join(', '),
             },
           ];
         } else {
@@ -595,19 +774,39 @@ function App() {
         break;
 
       case 'lawsuit': {
-        const lawsuitTarget = players.find(p => p.id === action.targetId);
+        const lawsuitTargetIds = Array.isArray(action.targetIds) && action.targetIds.length > 0
+          ? action.targetIds
+          : action.targetId
+            ? [action.targetId]
+            : [];
+        const uniqueLawsuitTargetIds = [...new Set(lawsuitTargetIds)];
+        const lawsuitTargets = uniqueLawsuitTargetIds
+          .map((playerId) => players.find((player) => player.id === playerId))
+          .filter(Boolean) as Player[];
         const lawyer = players.find(p => p.id === action.playerId);
+        const filingFee = action.claimCount === 2 ? 50 : 25;
+        const isValidLawsuitSelection = action.claimCount === 2
+          ? (
+              (uniqueLawsuitTargetIds.length === 1 && lawsuitTargets.length === 1) ||
+              (uniqueLawsuitTargetIds.length === 2 && lawsuitTargets.length === 2)
+            )
+          : (uniqueLawsuitTargetIds.length === 1 && lawsuitTargets.length === 1);
 
-        if (lawsuitTarget && lawyer && lawyer.money >= 25) {
+        if (
+          isValidLawsuitSelection &&
+          lawyer &&
+          lawsuitTargets.every((target) => target.id !== lawyer.id) &&
+          canAffordFromTotal(lawyer, filingFee, { allowInsured: false })
+        ) {
           // NEW: Prevent filing if target has no available balance
-          const targetAvailable = Math.max(getAvailableMoney(lawsuitTarget), 0);
-          if (targetAvailable <= 0) {
+          const targetsAvailable = lawsuitTargets.map((target) => Math.max(getAvailableMoney(target), 0));
+          if (targetsAvailable.some((amount) => amount <= 0)) {
             if (lawyer.id === currentPlayerId) {
               showDialog({
                 type: 'lawsuit',
                 title: 'LAWSUIT UNAVAILABLE',
                 message: "No available balance can't file lawsuit",
-                targetPlayer: lawsuitTarget.player_name
+                targetPlayer: lawsuitTargets.map((target) => target.player_name).join(', ')
               });
             }
             // Do not charge fee or record lawsuit action
@@ -616,27 +815,32 @@ function App() {
           }
 
           // Charge filing fee to lawyer immediately
-          await supabase
-            .from('players')
-            .update({ money: lawyer.money - 25 })
-            .eq('id', lawyer.id);
+          const lawyerFinancialState = payBank(lawyer, filingFee, { allowInsured: false });
+          await persistFinancialState(lawyer.id, lawyerFinancialState);
 
           // Record the lawsuit; do NOT deduct target's funds yet
           newActions = [...existingActions, {
             ...action,
             claimedCard: action.claimedCard || 'A',
-            filingFee: 25,
-            targetPlayerName: lawsuitTarget.player_name,
-            lawyerPlayerName: lawyer.player_name
+            filingFee,
+            targetIds: uniqueLawsuitTargetIds,
+            targetId: uniqueLawsuitTargetIds[0],
+            targetPlayerName: lawsuitTargets.map((target) => target.player_name).join(', '),
+            lawyerPlayerName: lawyer.player_name,
+            lawsuitPercent: action.claimCount === 2
+              ? uniqueLawsuitTargetIds.length === 1
+                ? 75
+                : 50
+              : 50
           }];
 
           // Prompt target to respond if they're the current player
-          if (lawsuitTarget.id === currentPlayerId) {
+          if (lawsuitTargetIds.includes(currentPlayerId)) {
             showDialog({
               type: 'lawsuit',
               title: 'LAWSUIT FILED AGAINST YOU!',
-              message: `${lawyer.player_name} (Lawyer) filed a lawsuit. Call bluff or accept.`,
-              targetPlayer: lawsuitTarget.player_name
+              message: `${lawyer.player_name} (${CARD_RULES.A.name}) filed a lawsuit. Call bluff or accept.`,
+              targetPlayer: lawsuitTargets.map((target) => target.player_name).join(', ')
             });
           }
         } else {
@@ -648,53 +852,81 @@ function App() {
 
       case 'steal':
         // Initial steal action - just record it for bluff calls
-        newActions = [...existingActions, action];
+        const stealTargetIds = Array.isArray(action.targetIds) && action.targetIds.length > 0
+          ? action.targetIds
+          : action.targetId
+            ? [action.targetId]
+            : [];
+        const uniqueStealTargetIds = [...new Set(stealTargetIds)];
+        const stealTargets = uniqueStealTargetIds
+          .map((playerId) => players.find((player) => player.id === playerId))
+          .filter(Boolean) as Player[];
+        const isValidStealSelection = action.claimCount === 2
+          ? uniqueStealTargetIds.length === 2 && stealTargets.length === 2
+          : uniqueStealTargetIds.length === 1 && stealTargets.length === 1;
+
+        if (
+          isValidStealSelection &&
+          stealTargets.every((target) => target.id !== action.playerId)
+        ) {
+          newActions = [
+            ...existingActions,
+            {
+              ...action,
+              targetIds: uniqueStealTargetIds,
+              targetId: uniqueStealTargetIds[0]
+            }
+          ];
+        } else {
+          newActions = [...existingActions, action];
+        }
         break;
 
       case 'steal_confirm': {
         // Process the actual card theft with selected cards
-        const stealTarget = players.find(p => p.id === action.targetId);
+        const stealTargetIds = Array.isArray(action.targetIds) && action.targetIds.length > 0
+          ? action.targetIds
+          : action.targetId
+            ? [action.targetId]
+            : [];
+        const stealTargets = players.filter((player) => stealTargetIds.includes(player.id));
         const thief = players.find(p => p.id === action.playerId);
-        if (stealTarget && thief && action.selectedCards && action.selectedCards.length === 2) {
+        if (stealTargets.length > 0 && thief && action.selectedCards && action.selectedCards.length === 2) {
           // Thief keeps the chosen 2 cards from the combined hands
           await supabase
             .from('players')
             .update({ cards: action.selectedCards })
             .eq('id', thief.id);
 
-          // Replacement equals the target's current hand at exchange time (0-2)
-          const replacementsCount = Math.min(2, (stealTarget.cards?.length || 0));
-          const freshCards = generateFreshCards(replacementsCount);
+          for (const stealTarget of stealTargets) {
+            // Replacement equals the target's current hand at exchange time (0-2)
+            const replacementsCount = Math.min(2, (stealTarget.cards?.length || 0));
+            const freshCards = generateFreshCards(replacementsCount);
 
-          // Target gives away their current cards; receives fresh replacements
-          await supabase
-            .from('players')
-            .update({ cards: freshCards })
-            .eq('id', stealTarget.id);
-
-          // If target ends with 0 cards, mark inactive (skip transactions)
-          if (replacementsCount === 0) {
+            // Target gives away their current cards; receives fresh replacements
             await supabase
               .from('players')
-              .update({ is_active: false })
+              .update({ cards: freshCards, is_active: freshCards.length > 0 })
               .eq('id', stealTarget.id);
           }
 
           // Notify the target if they're the current player
-          if (stealTarget.id === currentPlayerId) {
+          if (stealTargetIds.includes(currentPlayerId)) {
             showDialog({
               type: 'steal',
               title: 'THEFT RESOLVED',
-              message: `${thief.player_name} (Rebel) chose 2 cards to keep.`,
-              targetPlayer: stealTarget.player_name,
-              amount: freshCards.length
+              message: `${thief.player_name} (${CARD_RULES['7'].name}) chose 2 cards to keep.`,
+              targetPlayer: stealTargets.map((target) => target.player_name).join(', '),
+              amount: action.selectedCards.length
             });
           }
 
           // Record steal confirmation
           newActions = [...existingActions, {
             ...action,
-            targetPlayerName: stealTarget.player_name,
+            targetIds: stealTargetIds,
+            targetId: stealTargetIds[0],
+            targetPlayerName: stealTargets.map((target) => target.player_name).join(', '),
             thiefPlayerName: thief.player_name
           }];
         }
@@ -703,28 +935,52 @@ function App() {
 
       case 'invest':
         const investor = players.find(p => p.id === action.playerId);
-        if (investor && action.amount <= getAvailableMoney(investor)) {
-          await supabase
-            .from('players')
-            .update({ invested_amount: investor.invested_amount + action.amount })
-            .eq('id', investor.id);
+        const upcomingPairs = getUpcomingDuelPairs(gameRoom);
+        const validBetTargets = new Set(upcomingPairs.flat());
+        const investments = Array.isArray(action.investments) && action.investments.length > 0
+          ? action.investments
+          : action.targetId
+            ? [{ targetId: action.targetId, amount: Math.max(Math.floor(Number(action.amount) || 0), 0) }]
+            : [];
+        const normalizedInvestments = investments.map((investment: any) => ({
+          targetId: investment.targetId,
+          amount: Math.max(Math.floor(Number(investment.amount) || 0), 0)
+        }));
+        const uniqueInvestmentTargetIds = [...new Set(normalizedInvestments.map((investment: any) => investment.targetId))];
+        const requestedBet = investments.reduce((sum: number, investment: any) => sum + Math.max(Math.floor(Number(investment.amount) || 0), 0), 0);
+        if (
+          investor &&
+          requestedBet > 0 &&
+          normalizedInvestments.length === (action.claimCount === 2 ? 2 : 1) &&
+          uniqueInvestmentTargetIds.length === normalizedInvestments.length &&
+          normalizedInvestments.every((investment: any) => validBetTargets.has(investment.targetId) && investment.amount > 0) &&
+          canAffordFromTotal(investor, requestedBet, { allowInsured: true })
+        ) {
+          const investorFinancialState = reserveInvestment(investor, requestedBet, { allowInsured: true });
+          await persistFinancialState(investor.id, investorFinancialState);
           // Persist invest with claimedCard so bluff UI/logic can reference it
           newActions = [...existingActions, { 
             type: 'invest', 
             playerId: action.playerId, 
-            targetId: action.targetId, 
-            amount: action.amount,
-            claimedCard: action.claimedCard || 'J'
+            targetId: normalizedInvestments[0]?.targetId, 
+            targetIds: normalizedInvestments.map((investment: any) => investment.targetId),
+            investments: normalizedInvestments,
+            amount: investorFinancialState.amount,
+            claimedCard: action.claimedCard || 'J',
+            claimCount: action.claimCount || 1,
+            roundIndex: gameRoom.current_phase?.duel_round_index ?? 0
           }];
 
           // Show target player name and invested amount to the investor
-          const targetPlayerName = players.find(p => p.id === action.targetId)?.player_name || 'Unknown';
+          const targetPlayerName = investments
+            .map((investment: any) => `${players.find((player) => player.id === investment.targetId)?.player_name || 'Unknown'} ($${investment.amount})`)
+            .join(', ');
           showDialog({
             type: 'invest',
-            title: 'BOOKIE INVESTMENT',
-            message: `You invested $${action.amount} on ${targetPlayerName}.`, 
+            title: 'PARLAY DUPONT BET',
+            message: `You placed $${investorFinancialState.amount} in bets on ${targetPlayerName}.`, 
             targetPlayer: targetPlayerName,
-            amount: action.amount
+            amount: investorFinancialState.amount
           });  
         } else {
           // Persist invalid attempt
@@ -738,6 +994,19 @@ function App() {
         const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
         if (lastTax) {
           action.taxerId = lastTax.playerId;
+        }
+        if (action.amountPaid > 0) {
+          const blocker = players.find((player) => player.id === action.playerId);
+          if (blocker) {
+            const blockerPaymentState = payBank(blocker, action.amountPaid, { allowInsured: false });
+            await persistFinancialState(blocker.id, blockerPaymentState);
+
+            const taxer = players.find((player) => player.id === action.taxerId);
+            if (taxer) {
+              const taxerFinancialState = receiveFromBank(taxer, blockerPaymentState.amount);
+              await persistFinancialState(taxer.id, taxerFinancialState);
+            }
+          }
         }
         // No money changes here since tax wasn't deducted upfront
         newActions = [...existingActions, action];
@@ -763,21 +1032,16 @@ function App() {
         }
 
         // Respect available money only (secured funds excluded)
-        const available = getAvailableMoney(currentPlayer);
-        const amountToPay = Math.min(charge, Math.max(available, 0));
+        const paymentState = payBank(currentPlayer, charge, { allowInsured: false });
+        const amountToPay = paymentState.amount;
 
         if (amountToPay > 0) {
-          await supabase
-            .from('players')
-            .update({ money: currentPlayer.money - amountToPay })
-            .eq('id', currentPlayer.id);
+          await persistFinancialState(currentPlayer.id, paymentState);
 
           const taxer = players.find((p) => p.id === taxerId);
           if (taxer) {
-            await supabase
-              .from('players')
-              .update({ money: taxer.money + amountToPay })
-              .eq('id', taxer.id);
+            const taxerFinancialState = receiveFromBank(taxer, amountToPay);
+            await persistFinancialState(taxer.id, taxerFinancialState);
           }
         }
 
@@ -828,17 +1092,19 @@ function App() {
         // Target ignores the lawsuit -> lose 50% of unsecured money (bank)
         const target = players.find(p => p.id === action.playerId);
         // Link to the latest lawsuit in this phase for clarity
-        const lastLawsuit = [...existingActions].reverse().find(a => a.type === 'lawsuit');
+        const lastLawsuit = [...existingActions].reverse().find((claim) =>
+          claim.type === 'lawsuit' &&
+          ((claim.targetId === action.playerId) || (claim.targetIds || []).includes(action.playerId))
+        );
 
-        if (target && lastLawsuit && lastLawsuit.targetId === target.id) {
-          const vulnerable = Math.max(target.money - (target.insurance_amount ?? 0) - (target.invested_amount ?? 0), 0);
-          const lawsuitAmount = Math.floor(vulnerable * 0.5);
+        if (target && lastLawsuit) {
+          const vulnerable = Math.max(getAvailableMoney(target), 0);
+          const lawsuitPercent = lastLawsuit.lawsuitPercent || 50;
+          const lawsuitAmount = Math.floor(vulnerable * (lawsuitPercent / 100));
 
           if (lawsuitAmount > 0) {
-            await supabase
-              .from('players')
-              .update({ money: target.money - lawsuitAmount })
-              .eq('id', target.id);
+            const targetFinancialState = payBank(target, lawsuitAmount, { allowInsured: false });
+            await persistFinancialState(target.id, targetFinancialState);
           }
 
           if (target.id === currentPlayerId) {
@@ -854,6 +1120,7 @@ function App() {
           newActions = [...existingActions, {
             ...action,
             context: 'lawsuit',
+            claimCount: lastLawsuit.claimCount || 1,
             lawsuitAmount
           }];
         } else {
@@ -881,214 +1148,116 @@ function App() {
           action.taxerId = lastTax.playerId;
         }
 
-        const hasCard = bluffer.cards.includes(action.claimedCard);
+        const claimedCount = action.claimedCount || 1;
+        const hasCard = countMatchingCards(bluffer.cards || [], action.claimedCard) >= claimedCount;
 
         if (hasCard) {
-          // WRONG CALL: caller pays $100 or loses a card (unsecure insurance first)
-          let lostMoney = false;
-          let lostCard = false;
+          // WRONG CALL: caller pays $100 or loses a card, and the revealed card is replaced
+          let callerState: Player = { ...caller };
+          let blufferState: Player = { ...bluffer };
 
-          // Start from current money
-          let callerMoneyAfterPenalty = caller.money ?? 0;
-
-          // Unsecure insured funds first
-          const callerInsured = caller.insurance_amount ?? 0;
-          if (callerInsured > 0) {
-            await supabase
-              .from('players')
-              .update({
-                money: callerMoneyAfterPenalty + callerInsured,
-                insurance_amount: 0
-              })
-              .eq('id', caller.id);
-            callerMoneyAfterPenalty += callerInsured;
-          }
-
-          // If lawsuit context -> apply 50% unsecured loss to the caller (target of lawsuit)
+          // If lawsuit context -> apply the active lawsuit loss to the caller (target of lawsuit)
           if (action.context === 'lawsuit') {
-            const vulnerable = Math.max(callerMoneyAfterPenalty - (caller.invested_amount ?? 0), 0);
-            const lawsuitAmount = Math.floor(vulnerable * 0.5);
+            const activeLawsuit = [...existingActions].reverse().find(
+              (entry: any) =>
+                entry.type === 'lawsuit' &&
+                entry.playerId === bluffer.id &&
+                ((entry.targetIds || [entry.targetId]).includes(caller.id))
+            );
+            const vulnerable = Math.max(getAvailableMoney(callerState), 0);
+            const lawsuitPercent = activeLawsuit?.lawsuitPercent || 50;
+            const lawsuitAmount = Math.floor(vulnerable * (lawsuitPercent / 100));
             if (lawsuitAmount > 0) {
-              await supabase
-                .from('players')
-                .update({ money: callerMoneyAfterPenalty - lawsuitAmount })
-                .eq('id', caller.id);
-              callerMoneyAfterPenalty -= lawsuitAmount;
+              const callerLawsuitState = payBank(callerState, lawsuitAmount, { allowInsured: false });
+              await persistFinancialState(caller.id, callerLawsuitState);
+              callerState = { ...callerState, ...callerLawsuitState };
 
               if (caller.id === currentPlayerId) {
                 showDialog({
                   type: 'lawsuit',
                   title: 'BLUFF CALL FAILED',
-                  message: `You were wrong. You lost $${lawsuitAmount} (50% of unsecured funds) and face $100 penalty.`,
+                  message: `You were wrong. You lost $${lawsuitAmount} (${lawsuitPercent}% of unsecured funds) and face $100 penalty.`,
                   targetPlayer: caller.player_name,
                   amount: lawsuitAmount
                 });
               }
             }
+            action.lawsuitPercent = lawsuitPercent;
           }
 
-          if (callerMoneyAfterPenalty >= 100) {
-            await supabase
-              .from('players')
-              .update({ money: callerMoneyAfterPenalty - 100 })
-              .eq('id', caller.id);
-            callerMoneyAfterPenalty -= 100;
-            lostMoney = true;
-          } else {
-            if (caller.id === currentPlayerId) {
-              setCardLossSelection({
-                reason: 'bluff_call_failed',
-                callerName: caller.player_name,
-                targetName: bluffer.player_name
-              });
-            }
-            lostCard = true;
-          }
+          const callerPenalty = await applyBluffPenalty(callerState);
+          callerState = callerPenalty.player;
 
           setBluffResultDialog({
             blufferName: bluffer.player_name,
             callerName: caller.player_name,
             wasCorrect: false,
             loserName: caller.player_name,
-            lostMoney,
-            lostCard
+            lostMoney: callerPenalty.lostMoney,
+            lostCard: callerPenalty.lostCard
           });
+
+          action.penaltyPlayerId = caller.id;
+          action.penaltyLostMoney = callerPenalty.lostMoney;
+          action.penaltyLostCard = callerPenalty.lostCard;
+          action.penaltyLostCardType = callerPenalty.lostCardType;
+          action.eliminatedPlayerId = callerPenalty.eliminated ? caller.id : null;
+
+          const replacementResult = await replaceRevealedClaimedCard(blufferState, action.claimedCard, claimedCount);
+          blufferState = replacementResult.player;
+          action.replacementCards = replacementResult.replacementCards;
+          action.revealedPlayerId = bluffer.id;
 
           // If the wrong call was against attacker's tax and attacker really has a Shark:
           // attacker (bluffer) collects tax from the caller and their revealed Shark is replaced
           if (action.context === 'tax' && lastTax && action.claimedCard === 'K') {
             const taxAmount = lastTax.charges?.[caller.id] || 0;
-            const taxer = bluffer; // bluffer is the attacker (taxer)
+            const taxer = blufferState; // bluffer is the attacker (taxer)
 
             if (taxAmount > 0) {
-              await supabase
-                .from('players')
-                .update({ money: callerMoneyAfterPenalty - taxAmount })
-                .eq('id', caller.id);
+              const callerTaxState = payBank(callerState, taxAmount, { allowInsured: false });
+              await persistFinancialState(caller.id, callerTaxState);
+              callerState = { ...callerState, ...callerTaxState };
 
-              await supabase
-                .from('players')
-                .update({ money: taxer.money + taxAmount })
-                .eq('id', taxer.id);
+              const taxerFinancialState = receiveFromBank(taxer, callerTaxState.amount);
+              await persistFinancialState(taxer.id, taxerFinancialState);
+              blufferState = { ...blufferState, ...taxerFinancialState };
             }
-
-            // Replace revealed Shark on attacker
-            const { generateFreshCards } = await import('./lib/gameLogic');
-            const replacementCard = generateFreshCards(1)[0];
-            const newCards = bluffer.cards.map((c, i) =>
-              c === 'K' && i === bluffer.cards.indexOf('K') ? replacementCard : c
-            );
-            await supabase.from('players').update({ cards: newCards }).eq('id', bluffer.id);
 
             // Tag for downstream turn logic
             action.taxerId = lastTax.playerId;
           }
 
           // If the wrong call was attacker calling bluff against a legitimate Block Shark:
-          // attacker loses $100 but still collects tax from blocker; blocker's Shark is replaced
+          // attacker loses $100 and the legitimate block stands
           if (action.context === 'block_tax' && lastTax && action.claimedCard === 'K') {
-            const blocker = bluffer; // bluffer is the blocker here
-            const taxer = caller; // caller is attacker
-            const taxAmount = lastTax.charges?.[blocker.id] || 0;
-
-            if (taxAmount > 0) {
-              await supabase
-                .from('players')
-                .update({ money: blocker.money - taxAmount })
-                .eq('id', blocker.id);
-
-              await supabase
-                .from('players')
-                .update({ money: taxer.money + taxAmount })
-                .eq('id', taxer.id);
-            }
-
-            // Replace revealed Shark on blocker
-            const { generateFreshCards } = await import('./lib/gameLogic');
-            const replacementCard = generateFreshCards(1)[0];
-            const newCards = blocker.cards.map((c, i) =>
-              c === 'K' && i === blocker.cards.indexOf('K') ? replacementCard : c
-            );
-            await supabase.from('players').update({ cards: newCards }).eq('id', blocker.id);
-
             action.taxerId = lastTax.playerId;
+            action.blockSucceeded = true;
           }
 
           // Mark outcome for downstream checks
           action.wasCorrect = false;
 
-          // Special handling for Rebel steal: If bluff call was wrong on a steal, 
-          // the thief must reveal the card and replace it, but still proceed with steal
-          if (action.claimedCard === '7' && action.context === 'steal') {
-            // Generate a fresh card to replace the revealed Rebel
-            const { generateFreshCards } = await import('./lib/gameLogic');
-            const replacementCard = generateFreshCards(1)[0];
-
-            // Replace the revealed Rebel card with a new card
-            const thiefNewCards = bluffer.cards.map(card => 
-              card === action.claimedCard ? replacementCard : card
-            );
-
-            await supabase
-              .from('players')
-              .update({ cards: thiefNewCards })
-              .eq('id', bluffer.id);
-          }
         } else {
-          // CORRECT CALL: bluffer pays $100 or loses a card (unsecure insurance first)
-          let lostMoney = false;
-          let lostCard = false;
-
-          // Start from current money
-          let blufferMoneyAfterPenalty = bluffer.money ?? 0;
-
-          // Unsecure insured funds first
-          const blufferInsured = bluffer.insurance_amount ?? 0;
-          if (blufferInsured > 0) {
-            await supabase
-              .from('players')
-              .update({
-                money: blufferMoneyAfterPenalty + blufferInsured,
-                insurance_amount: 0
-              })
-              .eq('id', bluffer.id);
-            blufferMoneyAfterPenalty += blufferInsured;
-          }
-
-          if (blufferMoneyAfterPenalty >= 100) {
-            await supabase
-              .from('players')
-              .update({ money: blufferMoneyAfterPenalty - 100 })
-              .eq('id', bluffer.id);
-            blufferMoneyAfterPenalty -= 100;
-            lostMoney = true;
-          } else {
-            if (bluffer.id === currentPlayerId) {
-              setCardLossSelection({
-                reason: 'bluff_call_correct',
-                callerName: caller.player_name,
-                targetName: bluffer.player_name
-              });
-            } else {
-              // Fallback: if not on losing player's client, drop last card
-              const newCards = [...bluffer.cards];
-              newCards.pop();
-              await supabase
-                .from('players')
-                .update({ cards: newCards })
-                .eq('id', bluffer.id);
-            }
-            lostCard = true;
-          }
+          // CORRECT CALL: bluffer pays $100 or loses a card; fake claim is canceled
+          let blufferState: Player = { ...bluffer };
+          const blufferPenalty = await applyBluffPenalty(blufferState);
+          blufferState = blufferPenalty.player;
 
           setBluffResultDialog({
             blufferName: bluffer.player_name,
             callerName: caller.player_name,
             wasCorrect: true,
             loserName: bluffer.player_name,
-            lostMoney,
-            lostCard
+            lostMoney: blufferPenalty.lostMoney,
+            lostCard: blufferPenalty.lostCard
           });
+
+          action.penaltyPlayerId = bluffer.id;
+          action.penaltyLostMoney = blufferPenalty.lostMoney;
+          action.penaltyLostCard = blufferPenalty.lostCard;
+          action.penaltyLostCardType = blufferPenalty.lostCardType;
+          action.eliminatedPlayerId = blufferPenalty.eliminated ? bluffer.id : null;
 
           // Cancel the lawsuit if bluff was correct
           if (action.context === 'lawsuit') {
@@ -1100,7 +1269,7 @@ function App() {
                 title: 'LAWSUIT CANCELED',
                 message: `You called ${bluffer.player_name}'s bluff. Lawsuit canceled; they pay $100 penalty.`,
                 targetPlayer: caller.player_name,
-                amount: lostMoney ? 100 : 0
+                amount: blufferPenalty.lostMoney ? 100 : 0
               });
             }
             if (bluffer.id === currentPlayerId) {
@@ -1109,33 +1278,30 @@ function App() {
                 title: 'BLUFF CALLED!',
                 message: `${caller.player_name} called your bluff. Lawsuit canceled and penalty applied.`,
                 targetPlayer: bluffer.player_name,
-                amount: lostMoney ? 100 : 0
+                amount: blufferPenalty.lostMoney ? 100 : 0
               });
             }
           }
 
           // Correct call against a fake Block Shark -> reapply tax + $100 penalty (already in place)
           if (action.context === 'block_tax' && lastTax) {
-            const taxAmount = lastTax.charges?.[bluffer.id] || 0;
+            const taxAmount = action.blockedAmount || lastTax.charges?.[bluffer.id] || 0;
             const taxer = players.find(p => p.id === lastTax.playerId);
             if (taxer && taxAmount > 0) {
-              await supabase
-                .from('players')
-                .update({ money: blufferMoneyAfterPenalty - taxAmount })
-                .eq('id', bluffer.id);
+              const blufferTaxState = payBank(blufferState, taxAmount, { allowInsured: false });
+              await persistFinancialState(bluffer.id, blufferTaxState);
+              blufferState = { ...blufferState, ...blufferTaxState };
 
-              await supabase
-                .from('players')
-                .update({ money: taxer.money + taxAmount })
-                .eq('id', taxer.id);
+              const taxerFinancialState = receiveFromBank(taxer, blufferTaxState.amount);
+              await persistFinancialState(taxer.id, taxerFinancialState);
 
               if (bluffer.id === currentPlayerId) {
                 showDialog({
                   type: 'tax',
                   title: 'BLUFF CALLED!',
-                  message: `${caller.player_name} called your bluff! You didn't have a Shark and must pay the tax of $${taxAmount} PLUS the $100 penalty!`,
+                  message: `${caller.player_name} called your bluff! You didn't have ${CARD_RULES.K.name} and must pay the tax of $${taxAmount} PLUS the $100 penalty!`,
                   targetPlayer: bluffer.player_name,
-                  amount: taxAmount + (lostMoney ? 100 : 0)
+                  amount: taxAmount + (blufferPenalty.lostMoney ? 100 : 0)
                 });
               }
 
@@ -1184,17 +1350,15 @@ function App() {
             if (releasedStake > 0) {
               const { data: latestBlufferInvest } = await supabase
                 .from('players')
-                .select('invested_amount')
+                .select('money, insurance_amount, invested_amount')
                 .eq('id', bluffer.id)
                 .single();
 
-              const currentInvested = latestBlufferInvest?.invested_amount ?? (bluffer.invested_amount ?? 0);
-              await supabase
-                .from('players')
-                .update({
-                  invested_amount: Math.max(0, currentInvested - releasedStake)
-                })
-                .eq('id', bluffer.id);
+              const releasedInvestmentState = latestBlufferInvest
+                ? releaseInvestment(latestBlufferInvest as Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>, releasedStake)
+                : releaseInvestment(blufferState, releasedStake);
+              await persistFinancialState(bluffer.id, releasedInvestmentState);
+              blufferState = { ...blufferState, ...releasedInvestmentState };
             }
 
             action.investCancelled = true;
@@ -1214,9 +1378,9 @@ function App() {
               showDialog({
                 type: 'invest',
                 title: 'BLUFF CALLED!',
-                message: `${caller.player_name} called your bluff! You didn't have Bookie. Investment canceled and $100 penalty applied.`,
+                message: `${caller.player_name} called your bluff! You didn't have ${CARD_RULES.J.name}. Investment canceled and $100 penalty applied.`,
                 targetPlayer: bluffer.player_name,
-                amount: (lostMoney ? 100 : 0)
+                amount: (blufferPenalty.lostMoney ? 100 : 0)
               });
             }
           }
@@ -1254,11 +1418,13 @@ function App() {
 
             if (insuranceAction) {
               const insuranceAmount = insuranceAction.amount || 0;
+              const removedInsuranceState = removeInsurance(blufferState, insuranceAmount);
+              await persistFinancialState(bluffer.id, removedInsuranceState);
+              blufferState = { ...blufferState, ...removedInsuranceState };
 
-              // Secured funds were already moved back to money above; just mark and notify
               action.wasCorrect = true;
               action.insuranceCancelled = true;
-              action.refundAmount = insuranceAmount;
+              action.refundAmount = removedInsuranceState.amount;
 
               if (caller.id === currentPlayerId) {
                 showDialog({
@@ -1275,7 +1441,7 @@ function App() {
                   title: 'BLUFF CALLED!',
                   message: `${caller.player_name} called your bluff! You can't secure the money and lose $100 penalty.`,
                   targetPlayer: bluffer.player_name,
-                  amount: lostMoney ? 100 : 0
+                  amount: blufferPenalty.lostMoney ? 100 : 0
                 });
               }
             }
@@ -1291,10 +1457,8 @@ function App() {
         // Player chickens out and gains $25, then end turn
         const chickenPlayer = players.find(p => p.id === action.playerId);
         if (chickenPlayer) {
-          await supabase
-            .from('players')
-            .update({ money: chickenPlayer.money + 25 })
-            .eq('id', chickenPlayer.id);
+          const chickenFinancialState = receiveFromBank(chickenPlayer, 25);
+          await persistFinancialState(chickenPlayer.id, chickenFinancialState);
 
           // Persist action for visibility in phase history
           newActions = [...existingActions, { ...action, amount: 25 }];
@@ -1312,7 +1476,6 @@ function App() {
           newActions = [...existingActions, action];
           break;
         }
-        const opponentId = myPair[0] === action.playerId ? myPair[1] : myPair[0];
 
         // Collect actions for just this pair
         const pairActions = [...existingActions, action].filter(
@@ -1327,8 +1490,7 @@ function App() {
         if (a1 && a2) {
           // Determine winner using gameLogic on the pair
           const { determineDuelWinner } = await import('./lib/gameLogic');
-          const pairPlayers = players.filter(p => p.id === myPair[0] || p.id === myPair[1]);
-          const result = determineDuelWinner([a1, a2], pairPlayers);
+          const result = determineDuelWinner([a1, a2]);
           
           const p1 = players.find(p => p.id === myPair[0])!;
           const p2 = players.find(p => p.id === myPair[1])!;
@@ -1346,7 +1508,25 @@ function App() {
 
           const settleInvestments = async (winnerId: string | null, loserId: string | null, isDraw: boolean) => {
             // Aggregate invest amounts per investor on this pair
-            const investActions = newActions.filter(a => a.type === 'invest') as Array<{ playerId: string; targetId: string; amount: number }>;
+            const investActions = newActions.flatMap((entry) => {
+              if (entry.type !== 'invest') {
+                return [];
+              }
+
+              if (Array.isArray(entry.investments) && entry.investments.length > 0) {
+                return entry.investments.map((investment: any) => ({
+                  playerId: entry.playerId,
+                  targetId: investment.targetId,
+                  amount: investment.amount
+                }));
+              }
+
+              return [{
+                playerId: entry.playerId,
+                targetId: entry.targetId,
+                amount: entry.amount
+              }];
+            }) as Array<{ playerId: string; targetId: string; amount: number }>;
             const pairTargets = myPair;
             const pairInvestActions = investActions.filter(a => pairTargets.includes(a.targetId));
 
@@ -1381,40 +1561,77 @@ function App() {
                 const investor = latestById[investorId] || players.find(p => p.id === investorId);
                 if (!investor) continue;
 
-                // Settlement rule: remove stake, then pay 2x stake for bets on the winner
-                const stakeLoss = agg.totalOnPair;
-                const winnerReturn = !isDraw ? agg.onWinner * 2 : 0;
-                const nextMoney = Math.max((investor.money ?? 0) - stakeLoss + winnerReturn, 0);
-                const nextInvestedAmount = Math.max((investor.invested_amount ?? 0) - agg.totalOnPair, 0);
+                const releasedInvestmentState = releaseInvestment(investor, agg.totalOnPair);
+                let settledInvestorState: Player = { ...investor, ...releasedInvestmentState };
 
-                investmentBonus += winnerReturn;
+                if (isDraw) {
+                  const drawLossState = payBank(settledInvestorState, agg.totalOnPair, { allowInsured: false });
+                  settledInvestorState = { ...settledInvestorState, ...drawLossState };
+                } else {
+                  if (agg.onLoser > 0) {
+                    const losingStakeState = payBank(settledInvestorState, agg.onLoser, { allowInsured: false });
+                    settledInvestorState = { ...settledInvestorState, ...losingStakeState };
+                  }
+
+                  if (agg.onWinner > 0) {
+                    const winningBonusState = receiveFromBank(settledInvestorState, agg.onWinner);
+                    settledInvestorState = { ...settledInvestorState, ...winningBonusState };
+                  }
+                }
+
+                investmentBonus += !isDraw ? agg.onWinner * 2 : 0;
                 loserLostInvestment += isDraw ? agg.totalOnPair : agg.onLoser;
 
-                await supabase
-                  .from('players')
-                  .update({ money: nextMoney, invested_amount: nextInvestedAmount })
-                  .eq('id', investor.id);
+                await persistFinancialState(investor.id, settledInvestorState);
               }
             }
 
-            // Remove settled investment actions from phase actions to update UI
-            newActions = newActions.filter(action =>
-              !(action.type === 'invest' && pairTargets.includes(action.targetId))
-            );
+            // Remove only the pair-specific investments so bets on later duels survive.
+            newActions = newActions.flatMap((phaseAction) => {
+              if (phaseAction.type !== 'invest') {
+                return [phaseAction];
+              }
+
+              const phaseInvestments = Array.isArray(phaseAction.investments) && phaseAction.investments.length > 0
+                ? phaseAction.investments
+                : phaseAction.targetId
+                  ? [{ targetId: phaseAction.targetId, amount: phaseAction.amount }]
+                  : [];
+
+              const remainingInvestments = phaseInvestments.filter(
+                (investment: any) => !pairTargets.includes(investment.targetId)
+              );
+
+              if (remainingInvestments.length === 0) {
+                return [];
+              }
+
+              return [{
+                ...phaseAction,
+                targetId: remainingInvestments[0].targetId,
+                targetIds: remainingInvestments.map((investment: any) => investment.targetId),
+                investments: remainingInvestments,
+                amount: remainingInvestments.reduce(
+                  (sum: number, investment: any) => sum + Math.max(Number(investment.amount) || 0, 0),
+                  0
+                )
+              }];
+            });
 
             if (winnerId && !isDraw) {
               // Winner gets base duel payout
               const { data: latestWinner } = await supabase
                 .from('players')
-                .select('money')
+                .select('money, insurance_amount, invested_amount')
                 .eq('id', winnerId)
                 .single();
 
               if (latestWinner) {
-                await supabase
-                  .from('players')
-                  .update({ money: (latestWinner.money ?? 0) + 100 })
-                  .eq('id', winnerId);
+                const winnerFinancialState = receiveFromBank(
+                  latestWinner as Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>,
+                  100
+                );
+                await persistFinancialState(winnerId, winnerFinancialState);
               }
             }
 
@@ -1501,7 +1718,8 @@ function App() {
 
           // Mark pair as resolved
           const resolved = [...(phase.pairs_resolved || [])];
-          const already = resolved.find(pr => (pr[0] === myPair[0] && pr[1] === myPair[1]) || (pr[0] === myPair[1] && pr[1] === myPair[0]));
+          const currentPairKey = getPairKey(myPair);
+          const already = resolved.find((pair: string[]) => getPairKey(pair) === currentPairKey);
           if (!already) resolved.push(myPair);
 
           await supabase
@@ -1515,75 +1733,21 @@ function App() {
             })
             .eq('id', gameRoom.id);
 
-          // If all pairs resolved for this round, advance duel rounds consecutively
-          const allResolved = resolved.length >= duelPairs.length;
+          // One duel round is followed by the next transaction cycle, not another duel round.
+          const resolvedPairKeys = new Set(resolved.map((pair: string[]) => getPairKey(pair)));
+          const allResolved = duelPairs.every((pair: string[]) => resolvedPairKeys.has(getPairKey(pair)));
           if (allResolved) {
             const roundIndex = phase.duel_round_index || 0;
-            const schedule = phase.duel_schedule || [];
-            const nextRoundIndex = roundIndex + 1;
-
-            if (nextRoundIndex < schedule.length) {
-              // Stay in duel phase and move to next duel round
-              const nextPairs = schedule[nextRoundIndex] || [];
-              await supabase
-                .from('game_rooms')
-                .update({
-                  status: 'duel',
-                  current_phase: {
-                    ...phase,
-                    duel_round_index: nextRoundIndex,
-                    duel_schedule: schedule,
-                    duel_pairs: nextPairs,
-                    pairs_resolved: [],
-                    actions: [
-                      ...newActions,
-                      { type: 'duel_start', pair: nextPairs, roundIndex: nextRoundIndex }
-                    ]
-                  }
-                })
-                .eq('id', gameRoom.id);
-            } else {
-              // All duel rounds completed: winner is the player with the highest money
-              const { data: latestRoomPlayers } = await supabase
-                .from('players')
-                .select('*')
-                .eq('game_room_id', gameRoom.id);
-
-              const rankedPlayers = [...(latestRoomPlayers || players)].sort(
-                (a, b) => (b.money ?? 0) - (a.money ?? 0) || (a.player_index ?? 0) - (b.player_index ?? 0)
-              );
-              const finalWinner = rankedPlayers[0] || null;
-
-              const hasGameFinishedAction = newActions.some((a: any) => a.type === 'game_finished');
-              const finalActions = hasGameFinishedAction
-                ? newActions
-                : [
-                    ...newActions,
-                    {
-                      type: 'game_finished',
-                      winnerId: finalWinner?.id ?? null,
-                      winnerName: finalWinner?.player_name ?? 'No Winner',
-                      winnerMoney: finalWinner?.money ?? 0
-                    }
-                  ];
-
-              await supabase
-                .from('game_rooms')
-                .update({
-                  status: 'finished',
-                  current_phase: { 
-                    ...phase,
-                    winner: finalWinner?.id ?? null,
-                    actions: finalActions
-                  }
-                })
-                .eq('id', gameRoom.id);
-            }
+            await advanceAfterDuelRound(phase, newActions, roundIndex);
           }
         }
 
         break;
       }
+    }
+
+    if (action.type === 'duel_card') {
+      return;
     }
 
     const shouldAdvanceTurn = () => {
@@ -1629,7 +1793,7 @@ function App() {
 
         // Require each charged player with positive available tax to respond
         const taxedPlayers = Object.entries(lastTax.charges || {})
-          .filter(([_, amount]) => (amount as number) > 0)
+          .filter(([, amount]) => (amount as number) > 0)
           .map(([playerId]) => playerId);
 
         // Count only responses after this tax
@@ -1679,14 +1843,35 @@ function App() {
       );
 
       if (lastLawsuitIdx !== -1) {
+        const lastLawsuit = newActions[lastLawsuitIdx];
+        const lawsuitTargetIds: string[] = lastLawsuit.targetIds || (lastLawsuit.targetId ? [lastLawsuit.targetId] : []);
         const afterLawsuit = newActions.slice(lastLawsuitIdx + 1);
+        const lawsuitCancelledByBluff = afterLawsuit.some(
+          (entry: any) =>
+            entry.type === 'call_bluff' &&
+            entry.context === 'lawsuit' &&
+            typeof entry.wasCorrect !== 'undefined'
+        );
+        const ignoredTargetIds = new Set(
+          afterLawsuit
+            .filter((entry: any) => entry.type === 'ignore_lawsuit')
+            .map((entry: any) => entry.playerId)
+        );
+        const wrongBluffResolvedTargetIds = new Set(
+          afterLawsuit
+            .filter(
+              (entry: any) =>
+                entry.type === 'call_bluff' &&
+                entry.context === 'lawsuit' &&
+                entry.targetPlayerId === lastLawsuit.playerId &&
+                entry.wasCorrect === false
+            )
+            .map((entry: any) => entry.playerId)
+        );
         const lawsuitResolved =
-          afterLawsuit.some(
-            (a: any) =>
-              (a.type === 'call_bluff' &&
-                a.context === 'lawsuit' &&
-                typeof a.wasCorrect !== 'undefined') ||
-              a.type === 'ignore_lawsuit'
+          lawsuitCancelledByBluff ||
+          lawsuitTargetIds.every(
+            (targetId) => ignoredTargetIds.has(targetId) || wrongBluffResolvedTargetIds.has(targetId)
           );
 
         if (!lawsuitResolved) {
@@ -1713,26 +1898,36 @@ function App() {
 
       if (lastStealIdx !== -1) {
         const lastSteal = newActions[lastStealIdx];
+        const stealTargetIds: string[] = lastSteal.targetIds || (lastSteal.targetId ? [lastSteal.targetId] : []);
         const afterSteal = newActions.slice(lastStealIdx + 1);
 
         const wasCorrectStealBluffCalled = afterSteal.some(
           (a: any) =>
             a.type === 'call_bluff' &&
             a.context === 'steal' &&
-            a.playerId === lastSteal.targetId &&
+            stealTargetIds.includes(a.playerId) &&
             a.targetPlayerId === lastSteal.playerId &&
             a.wasCorrect === true
+        );
+
+        const acceptedTargets = new Set(
+          afterSteal
+            .filter((entry: any) => entry.type === 'accept_steal' && (entry.thiefId === lastSteal.playerId || !entry.thiefId))
+            .map((entry: any) => entry.playerId)
         );
 
         const wasStealConfirmed = afterSteal.some(
           (a: any) =>
             a.type === 'steal_confirm' &&
             a.playerId === lastSteal.playerId &&
-            a.targetId === lastSteal.targetId
+            (a.targetIds || [a.targetId]).every((targetId: string) => stealTargetIds.includes(targetId))
         );
 
         // Accept alone is not final; thief must still confirm selected cards.
-        const stealResolved = wasCorrectStealBluffCalled || wasStealConfirmed;
+        const stealResolved =
+          wasCorrectStealBluffCalled ||
+          wasStealConfirmed ||
+          (stealTargetIds.length > 1 && acceptedTargets.size >= stealTargetIds.length && wasStealConfirmed);
 
         if (!stealResolved) {
           return false; // Hold turn until this specific steal is fully resolved
@@ -1821,9 +2016,28 @@ function App() {
 
     // Advance turn if conditions are met
     if (shouldAdvanceTurn()) {
-      const activePlayers = players.filter(p => p.is_active);
+      const currentActivePlayers = players.filter(p => p.is_active);
       const currentIndex = gameRoom.current_phase.currentPlayerIndex || 0;
-      const nextIndex = (currentIndex + 1) % activePlayers.length;
+      const currentTurnPlayerId = currentActivePlayers[currentIndex]?.id ?? currentPlayer.id;
+
+      const { data: latestPlayersForTurn } = await supabase
+        .from('players')
+        .select('*')
+        .eq('game_room_id', gameRoom.id)
+        .order('player_index', { ascending: true });
+
+      const latestPlayersSnapshot = (latestPlayersForTurn as Player[] | null) || players;
+      const latestActivePlayers = latestPlayersSnapshot.filter((player) => player.is_active);
+
+      if (latestActivePlayers.length === 0) {
+        return;
+      }
+
+      const currentTurnIndexInLatest = latestActivePlayers.findIndex((player) => player.id === currentTurnPlayerId);
+      const nextIndex =
+        currentTurnIndexInLatest === -1
+          ? currentIndex % latestActivePlayers.length
+          : (currentTurnIndexInLatest + 1) % latestActivePlayers.length;
 
       await supabase
         .from('game_rooms')
@@ -1846,7 +2060,7 @@ function App() {
               status: 'transaction_2',
               current_phase: {
                 ...gameRoom.current_phase,
-                round: 2,
+                round: gameRoom.current_phase.round ?? ((gameRoom.current_phase.duel_round_index ?? 0) + 1),
                 phase: 'transaction',
                 currentPlayerIndex: 0,
                 actions: [] // reset prompts for the new round
@@ -1854,67 +2068,52 @@ function App() {
             })
             .eq('id', gameRoom.id);
         } else if (gameRoom.status === 'transaction_2') {
-          // Start duel phase
-          const activeIds = activePlayers.map(p => p.id);
           const schedule =
             gameRoom.current_phase.duel_schedule && gameRoom.current_phase.duel_schedule.length > 0
               ? gameRoom.current_phase.duel_schedule
-              : generateDuelSchedule(activeIds);
+              : generateDuelSchedule(players.map((player) => player.id));
 
           const roundIndex = gameRoom.current_phase.duel_round_index ?? 0;
-          const pairs = schedule[roundIndex] || [];
+          const pairs = getPlayablePairsForRound(schedule, roundIndex, latestPlayersSnapshot);
 
-          await supabase
-            .from('game_rooms')
-            .update({
-              status: 'duel',
-              current_phase: {
-                phase: 'duel',
+          if (pairs.length === 0) {
+            await advanceAfterDuelRound(
+              {
+                ...gameRoom.current_phase,
                 duel_schedule: schedule,
                 duel_round_index: roundIndex,
                 duel_pairs: pairs,
-                pairs_resolved: [],
-                actions: [
-                  {
-                    type: 'duel_start',
-                    pair: pairs,
-                    roundIndex
-                  }
-                ]
-              }
-            })
-            .eq('id', gameRoom.id);
+                pairs_resolved: []
+              },
+              [],
+              roundIndex
+            );
+          } else {
+            await supabase
+              .from('game_rooms')
+              .update({
+                status: 'duel',
+                current_phase: {
+                  phase: 'duel',
+                  round: gameRoom.current_phase.round ?? (roundIndex + 1),
+                  duel_schedule: schedule,
+                  duel_round_index: roundIndex,
+                  duel_pairs: pairs,
+                  pairs_resolved: [],
+                  actions: [
+                    {
+                      type: 'duel_start',
+                      pair: pairs,
+                      roundIndex
+                    }
+                  ]
+                }
+              })
+              .eq('id', gameRoom.id);
+          }
         }
       }
     }
-  };
-
-  const handleCardLoss = async (selectedCard: string) => {
-    if (!currentPlayer || !cardLossSelection) return;
-
-    const newCards = currentPlayer.cards.filter(card => card !== selectedCard);
-    await supabase
-      .from('players')
-      .update({ cards: newCards })
-      .eq('id', currentPlayer.id);
-
-    setCardLossSelection(null);
-  };
-
-  const handleCardSelection = async (selectedCards: string[]) => {
-    if (!currentPlayer || !cardSelection) return;
-
-    if (cardSelection.action === 'steal_after_bluff') {
-      // Process the steal with selected cards
-      await handleGameAction({
-        type: 'steal_confirm',
-        playerId: currentPlayer.id,
-        targetId: players.find(p => p.player_name === cardSelection.targetPlayer)?.id,
-        selectedCards: selectedCards
-      });
-    }
-
-    setCardSelection(null);
   };
 
   const closeDialog = () => {
@@ -1936,11 +2135,6 @@ function App() {
         onJoinGame={handleJoinGame}
         joinError={joinError}
         onClearJoinError={handleClearJoinError}
-        onEmailSignUp={handleEmailSignUp}
-        onEmailSignIn={handleEmailSignIn}
-        onSignOut={handleSignOut}
-        onResendConfirmation={handleResendConfirmation}
-        authUser={authUser}
       />
     );
   }
@@ -1975,6 +2169,73 @@ function App() {
           cardSelection={cardSelection}
           onCardSelectionChange={setCardSelection}
         />
+      )}
+
+      {activeDialog && (
+        <div className="fixed inset-0 bg-black/65 backdrop-blur-[2px] flex items-center justify-center z-50 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-cyan-300/35 bg-gradient-to-br from-slate-900/95 to-slate-950 shadow-[0_20px_60px_rgba(0,0,0,0.6)] overflow-hidden">
+            <div className="px-5 py-4 border-b border-cyan-300/20 bg-gradient-to-r from-cyan-500/10 via-blue-500/10 to-fuchsia-500/10">
+              <h2 className="text-lg font-black tracking-[0.08em] uppercase text-cyan-100">{activeDialog.title}</h2>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-sm text-slate-200 leading-relaxed">{activeDialog.message}</p>
+              {(activeDialog.targetPlayer || typeof activeDialog.amount === 'number') && (
+                <div className="rounded-xl border border-slate-700 bg-slate-900/60 p-3 space-y-1">
+                  {activeDialog.targetPlayer && (
+                    <p className="text-xs uppercase tracking-[0.12em] text-slate-400">Target: <span className="text-cyan-100 font-bold normal-case tracking-normal">{activeDialog.targetPlayer}</span></p>
+                  )}
+                  {typeof activeDialog.amount === 'number' && (
+                    <p className="text-sm font-black text-emerald-300">Amount: ${activeDialog.amount}</p>
+                  )}
+                </div>
+              )}
+              <div className="flex justify-end">
+                <button
+                  onClick={closeDialog}
+                  className="px-4 py-2 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black border border-cyan-200/40 shadow-[0_8px_24px_rgba(59,130,246,0.35)] transition-all"
+                >
+                  Continue
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {bluffResultDialog && (
+        <div className="fixed inset-0 bg-black/65 backdrop-blur-[2px] flex items-center justify-center z-50 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-rose-300/35 bg-gradient-to-br from-slate-900/95 to-slate-950 shadow-[0_20px_60px_rgba(0,0,0,0.6)] overflow-hidden">
+            <div className="px-5 py-4 border-b border-rose-300/20 bg-gradient-to-r from-rose-500/10 via-red-500/10 to-fuchsia-500/10">
+              <h2 className="text-lg font-black tracking-[0.08em] uppercase text-rose-100">Bluff Result</h2>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-sm text-slate-200 leading-relaxed">
+                {bluffResultDialog.wasCorrect
+                  ? `${bluffResultDialog.callerName} correctly called ${bluffResultDialog.blufferName}'s bluff.`
+                  : `${bluffResultDialog.callerName} was wrong to call ${bluffResultDialog.blufferName}'s bluff.`}
+              </p>
+              <div className="rounded-xl border border-slate-700 bg-slate-900/60 p-3 space-y-1">
+                <p className="text-xs uppercase tracking-[0.12em] text-slate-400">Penalty on</p>
+                <p className="text-sm font-black text-white">{bluffResultDialog.loserName}</p>
+                <p className="text-xs text-slate-300">
+                  {bluffResultDialog.lostMoney
+                    ? 'Lost $100 to the bank.'
+                    : bluffResultDialog.lostCard
+                      ? 'Lost a card instead of paying.'
+                      : 'No penalty applied.'}
+                </p>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  onClick={closeBluffResultDialog}
+                  className="px-4 py-2 rounded-lg bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-400 hover:to-red-500 text-white font-black border border-rose-200/40 shadow-[0_8px_24px_rgba(239,68,68,0.35)] transition-all"
+                >
+                  Continue
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
             {/* NEW: Duel Result Dialog */}

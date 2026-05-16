@@ -1,4 +1,348 @@
-import { CardType } from './supabase';
+import { CardType, type GameRoom, type Player } from './supabase';
+
+export interface CardRule {
+    name: string;
+    deckCount: number;
+    summary: string;
+    singleAction: string;
+    doubleAction: string;
+    blockText?: string;
+    ui: {
+        actionLabel: string;
+        targetPrompt?: string;
+        blockLabel?: string;
+        acceptLabel?: string;
+    };
+}
+
+export const CARD_RULES: Record<CardType, CardRule> = {
+    'K': {
+        name: 'Count Taxula',
+        deckCount: 4,
+        summary: 'Charge every other player $25 tax.',
+        singleAction: 'Claim this card to charge every other player $25. Targets may claim Count Taxula to block the tax.',
+        doubleAction: 'Claim two Count Taxulas to charge $50. A single Count Taxula only blocks $25 of a double tax.',
+        blockText: 'Claim Count Taxula to block tax payments.',
+        ui: {
+            actionLabel: 'Charge Tax $25',
+            blockLabel: 'Block Count Taxula'
+        }
+    },
+    'Q': {
+        name: 'Lady Bribesworth',
+        deckCount: 4,
+        summary: 'Pay $25 to remove $100 of insured money.',
+        singleAction: 'Claim this card to bribe $25 to the bank and remove $100 of a player\'s insured stack.',
+        doubleAction: 'Claim two Lady Bribesworths to bribe $50 and remove $200 from one player or $100 from each of two players.',
+        ui: {
+            actionLabel: 'Bribe Away $100 Insurance',
+            targetPrompt: 'Select a player whose insurance you want to remove:'
+        }
+    },
+    'J': {
+        name: 'Parlay DuPont',
+        deckCount: 4,
+        summary: 'Bet on an upcoming duel.',
+        singleAction: 'Claim this card to place one bet on a player in the upcoming duel round.',
+        doubleAction: 'Claim two Parlay DuPonts to place two separate bets on the upcoming duel round.',
+        ui: {
+            actionLabel: 'Place $100 Bet',
+            targetPrompt: 'Select a duelist to back in the upcoming round:'
+        }
+    },
+    'A': {
+        name: 'Crude Law',
+        deckCount: 2,
+        summary: 'Pay $25 to force a player to lose 50% of uninsured money.',
+        singleAction: 'Claim this card to pay $25 to the bank and file one lawsuit against a player.',
+        doubleAction: 'Claim two Crude Laws to file two lawsuits, or hit one player for a 75% uninsured-money penalty.',
+        ui: {
+            actionLabel: 'File Lawsuit $25',
+            targetPrompt: 'Select a player to sue:'
+        }
+    },
+    '7': {
+        name: 'Captain Rosebeard',
+        deckCount: 3,
+        summary: 'Seize another player\'s hand and keep any two cards.',
+        singleAction: 'Claim this card to seize one player\'s hand, then keep any two cards from the four-card pool.',
+        doubleAction: 'Claim two Captain Rosebeards to seize two players\' hands and keep any two cards from the six-card pool.',
+        ui: {
+            actionLabel: 'Seize Hand',
+            targetPrompt: 'Select a player whose hand you want to seize:',
+            acceptLabel: 'Accept Hand Seizure'
+        }
+    },
+    '4': {
+        name: 'Merchantstein',
+        deckCount: 3,
+        summary: 'Insure $100 from your stack.',
+        singleAction: 'Claim this card to insure $100 in the bank. Insured money is protected from taxes and lawsuits.',
+        doubleAction: 'Claim two Merchantsteins to insure $200 in the bank.',
+        ui: {
+            actionLabel: 'Insure $100'
+        }
+    }
+};
+
+const CARD_ORDER: CardType[] = ['K', 'Q', 'J', 'A', '7', '4'];
+
+function createDeck(): CardType[] {
+    return CARD_ORDER.flatMap((cardType) => Array(CARD_RULES[cardType].deckCount).fill(cardType));
+}
+
+export interface FinancialState {
+    money: number;
+    insurance_amount: number;
+    invested_amount: number;
+}
+
+export interface FinancialChange extends FinancialState {
+    amount: number;
+    insuredUsed: number;
+}
+
+function getNormalizedFinancialState(player: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>): FinancialState {
+    const money = Math.max(player.money ?? 0, 0);
+    const invested_amount = Math.max(Math.min(player.invested_amount ?? 0, money), 0);
+    const insurance_amount = Math.max(Math.min(player.insurance_amount ?? 0, money - invested_amount), 0);
+
+    return {
+        money,
+        insurance_amount,
+        invested_amount
+    };
+}
+
+export function getUninsuredMoney(player: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>): number {
+    const { money, insurance_amount, invested_amount } = getNormalizedFinancialState(player);
+    return Math.max(money - insurance_amount - invested_amount, 0);
+}
+
+export function getSpendableMoney(
+    player: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>,
+    options?: { allowInsured?: boolean }
+): number {
+    const { money, invested_amount } = getNormalizedFinancialState(player);
+    if (options?.allowInsured === false) {
+        return getUninsuredMoney(player);
+    }
+
+    return Math.max(money - invested_amount, 0);
+}
+
+export function getUpcomingDuelPairs(
+    room: Pick<GameRoom, 'status' | 'current_phase'>
+): string[][] {
+    if (room.status === 'duel') {
+        return room.current_phase?.duel_pairs || [];
+    }
+
+    if (room.current_phase?.duel_pairs?.length) {
+        return room.current_phase.duel_pairs;
+    }
+
+    const schedule = room.current_phase?.duel_schedule || [];
+    const roundIndex = room.current_phase?.duel_round_index ?? 0;
+    return schedule[roundIndex] || [];
+}
+
+export function getPairKey(pair: string[]): string {
+    return [...pair].sort().join('::');
+}
+
+export function filterPlayableDuelPairs(
+    pairs: string[][],
+    activePlayerIds: string[]
+): string[][] {
+    const activeSet = new Set(activePlayerIds);
+
+    return pairs.filter(
+        (pair) =>
+            pair.length === 2 &&
+            activeSet.has(pair[0]) &&
+            activeSet.has(pair[1])
+    );
+}
+
+export function canAffordFromTotal(
+    player: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>,
+    amount: number,
+    options?: { allowInsured?: boolean }
+): boolean {
+    return getSpendableMoney(player, options) >= Math.max(amount, 0);
+}
+
+export function payBank(
+    player: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>,
+    amount: number,
+    options?: { allowInsured?: boolean }
+): FinancialChange {
+    const { money, insurance_amount, invested_amount } = getNormalizedFinancialState(player);
+    const requestedAmount = Math.max(amount, 0);
+    const uninsuredBefore = Math.max(money - insurance_amount - invested_amount, 0);
+    const maxPayable = options?.allowInsured === false
+        ? uninsuredBefore
+        : Math.max(money - invested_amount, 0);
+    const paidAmount = Math.min(requestedAmount, maxPayable);
+    const insuredUsed = options?.allowInsured === false
+        ? 0
+        : Math.max(paidAmount - uninsuredBefore, 0);
+
+    return {
+        money: money - paidAmount,
+        insurance_amount: Math.max(insurance_amount - insuredUsed, 0),
+        invested_amount,
+        amount: paidAmount,
+        insuredUsed
+    };
+}
+
+export function receiveFromBank(
+    player: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>,
+    amount: number
+): FinancialChange {
+    const { money, insurance_amount, invested_amount } = getNormalizedFinancialState(player);
+    const receivedAmount = Math.max(amount, 0);
+
+    return {
+        money: money + receivedAmount,
+        insurance_amount,
+        invested_amount,
+        amount: receivedAmount,
+        insuredUsed: 0
+    };
+}
+
+export function moveMoneyToInsurance(
+    player: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>,
+    amount: number
+): FinancialChange {
+    const { money, insurance_amount, invested_amount } = getNormalizedFinancialState(player);
+    const transferable = Math.min(Math.max(amount, 0), getUninsuredMoney(player));
+
+    return {
+        money,
+        insurance_amount: insurance_amount + transferable,
+        invested_amount,
+        amount: transferable,
+        insuredUsed: 0
+    };
+}
+
+export function removeInsurance(
+    player: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>,
+    amount: number
+): FinancialChange {
+    const { money, insurance_amount, invested_amount } = getNormalizedFinancialState(player);
+    const removable = Math.min(Math.max(amount, 0), insurance_amount);
+
+    return {
+        money,
+        insurance_amount: insurance_amount - removable,
+        invested_amount,
+        amount: removable,
+        insuredUsed: 0
+    };
+}
+
+export function reserveInvestment(
+    player: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>,
+    amount: number,
+    options?: { allowInsured?: boolean }
+): FinancialChange {
+    const { money, insurance_amount, invested_amount } = getNormalizedFinancialState(player);
+    const requestedAmount = Math.max(amount, 0);
+    const uninsuredBefore = Math.max(money - insurance_amount - invested_amount, 0);
+    const maxReservable = options?.allowInsured === true
+        ? Math.max(money - invested_amount, 0)
+        : uninsuredBefore;
+    const reservedAmount = Math.min(requestedAmount, maxReservable);
+    const insuredUsed = options?.allowInsured === true
+        ? Math.max(reservedAmount - uninsuredBefore, 0)
+        : 0;
+
+    return {
+        money,
+        insurance_amount: Math.max(insurance_amount - insuredUsed, 0),
+        invested_amount: invested_amount + reservedAmount,
+        amount: reservedAmount,
+        insuredUsed
+    };
+}
+
+export function releaseInvestment(
+    player: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>,
+    amount: number
+): FinancialChange {
+    const { money, insurance_amount, invested_amount } = getNormalizedFinancialState(player);
+    const releasedAmount = Math.min(Math.max(amount, 0), invested_amount);
+
+    return {
+        money,
+        insurance_amount,
+        invested_amount: invested_amount - releasedAmount,
+        amount: releasedAmount,
+        insuredUsed: 0
+    };
+}
+
+export function replaceClaimedCardInHand(cards: CardType[], claimedCard: CardType, replacementCard: CardType): CardType[] {
+    const replaceIndex = cards.indexOf(claimedCard);
+    if (replaceIndex === -1) {
+        return [...cards];
+    }
+
+    const nextCards = [...cards];
+    nextCards[replaceIndex] = replacementCard;
+    return nextCards;
+}
+
+export function countMatchingCards(cards: CardType[], cardType: CardType): number {
+    return cards.filter((card) => card === cardType).length;
+}
+
+export function replaceClaimedCardsInHand(
+    cards: CardType[],
+    claimedCard: CardType,
+    replacementCards: CardType[]
+): CardType[] {
+    if (!replacementCards.length) {
+        return [...cards];
+    }
+
+    const nextCards = [...cards];
+    let replacementIndex = 0;
+
+    for (let index = 0; index < nextCards.length; index += 1) {
+        if (nextCards[index] === claimedCard && replacementIndex < replacementCards.length) {
+            nextCards[index] = replacementCards[replacementIndex];
+            replacementIndex += 1;
+        }
+    }
+
+    return nextCards;
+}
+
+export function removeCardAtIndex(cards: CardType[], index: number): { cards: CardType[]; removedCard: CardType | null } {
+    if (index < 0 || index >= cards.length) {
+        return { cards: [...cards], removedCard: null };
+    }
+
+    const nextCards = cards.filter((_, currentIndex) => currentIndex !== index);
+    return {
+        cards: nextCards,
+        removedCard: cards[index] ?? null
+    };
+}
+
+export function removeOneCardForPenalty(cards: CardType[]): { cards: CardType[]; removedCard: CardType | null } {
+    if (!cards.length) {
+        return { cards: [], removedCard: null };
+    }
+
+    return removeCardAtIndex(cards, cards.length - 1);
+}
 
 export function getDuelWinner(card1: CardType, card2: CardType): 'player1' | 'player2' | 'tie' {
     if (card1 === card2) return 'tie';
@@ -38,14 +382,7 @@ export function generateRoomCode(): string {
 }
 
 export function dealCards(playerCount: number): CardType[][] {
-    const deck: CardType[] = [
-        'K', 'K', 'K', 'K',
-        'Q', 'Q', 'Q', 'Q',
-        'J', 'J', 'J', 'J',
-        'A', 'A',
-        '7', '7', '7',
-        '4', '4', '4'
-    ];
+    const deck = createDeck();
 
     // Proper Fisher-Yates shuffle algorithm
     const shuffled = [...deck];
@@ -89,15 +426,7 @@ export function getCardIcon(cardType: CardType): string {
 }
 
 export function generateFreshCards(count: number): CardType[] {
-    // Create a full deck
-    const deck: CardType[] = [
-        'K', 'K', 'K', 'K',
-        'Q', 'Q', 'Q', 'Q',
-        'J', 'J', 'J', 'J',
-        'A', 'A',
-        '7', '7', '7',
-        '4', '4', '4'
-    ];
+    const deck = createDeck();
 
     // Proper Fisher-Yates shuffle algorithm
     const shuffled = [...deck];
@@ -110,7 +439,7 @@ export function generateFreshCards(count: number): CardType[] {
     return shuffled.slice(0, count);
 }
 
-export function determineDuelWinner(duelActions: { card: CardType; playerId: string }[], players: any[]): { playerId: string, loserId: string } | null {
+export function determineDuelWinner(duelActions: { card: CardType; playerId: string }[]): { playerId: string, loserId: string } | null {
     if (duelActions.length !== 2) return null;
 
     const [a1, a2] = duelActions;
@@ -122,18 +451,7 @@ export function determineDuelWinner(duelActions: { card: CardType; playerId: str
     if (outcome === 'player2') {
         return { playerId: a2.playerId, loserId: a1.playerId };
     }
-    // tie
-    // Card hierarchy: K beats Q, Q beats J, J beats K, A beats all (except 4), 4 draws with all (except 7), 7 beats 4
-    const beats: Record<CardType, CardType[]> = {
-        'K': ['Q'],
-        'Q': ['J'], 
-        'J': ['K'],
-        'A': ['K', 'Q', 'J', '7'],
-        '7': ['4'],
-        '4': []
-    };
 
-    // Find the winner by comparing all cards
     return null;
 }
 

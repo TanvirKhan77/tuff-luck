@@ -177,6 +177,15 @@ export default function Home() {
     return () => { supabase.removeChannel(channel); };
   }, [gameRoom, appState, loadPlayers]);
 
+  // ── Fallback: fetch room data if duel_schedule is missing in playing state ──
+  useEffect(() => {
+    if (appState !== 'playing' || !gameRoom) return;
+    if (gameRoom.current_phase?.duel_schedule) return;
+    supabase.from('game_rooms').select('*').eq('id', gameRoom.id).single().then(({ data }) => {
+      if (data) setGameRoom(data);
+    });
+  }, [appState, gameRoom?.id]);
+
   // ── Duel dialog triggers (from App.tsx) ──
   useEffect(() => {
     if (!gameRoom || !currentPlayer) return;
@@ -297,14 +306,15 @@ export default function Home() {
     for (let i = 0; i < players.length; i++) {
       await supabase.from('players').update({ cards: hands[i] }).eq('id', players[i].id);
     }
+    const newPhase = {
+      round: 1, phase: 'transaction', currentPlayerIndex: 0,
+      duel_schedule: duelSchedule, duel_round_index: 0,
+      duel_pairs: playableOpeningPairs, pairs_resolved: [], actions: []
+    };
     await supabase.from('game_rooms').update({
-      status: 'transaction_1',
-      current_phase: {
-        round: 1, phase: 'transaction', currentPlayerIndex: 0,
-        duel_schedule: duelSchedule, duel_round_index: 0,
-        duel_pairs: playableOpeningPairs, pairs_resolved: [], actions: []
-      }
+      status: 'transaction_1', current_phase: newPhase
     }).eq('id', gameRoom.id);
+    setGameRoom({ ...gameRoom, status: 'transaction_1' as any, current_phase: newPhase as any });
     setAppState('playing');
   };
 
@@ -393,8 +403,11 @@ export default function Home() {
       }).eq('id', gameRoom.id);
     };
 
-    const existingActions = gameRoom.current_phase.actions || [];
-    let newActions = existingActions;
+    const { data: freshRoom } = await supabase
+      .from('game_rooms').select('id, current_phase').eq('id', gameRoom.id).single();
+    const freshPhase = freshRoom?.current_phase || gameRoom.current_phase || {};
+    const existingActions = freshPhase.actions || [];
+    let newActions = [...existingActions];
 
     switch (action.type) {
       case 'tax': {
@@ -683,8 +696,7 @@ export default function Home() {
         break;
       }
       case 'duel_card': {
-        const phase = gameRoom.current_phase || {};
-        const duelPairs: string[][] = phase.duel_pairs || phase.duel_schedule?.[phase.duel_round_index || 0] || [];
+        const duelPairs: string[][] = freshPhase.duel_pairs || freshPhase.duel_schedule?.[freshPhase.duel_round_index || 0] || [];
         const myPair = duelPairs.find(pair => pair.includes(action.playerId));
         if (!myPair) { newActions = [...existingActions, action]; break; }
         const pairActions = [...existingActions, action].filter((a: any) => a.type === 'duel_card' && (a.playerId === myPair[0] || a.playerId === myPair[1]));
@@ -763,21 +775,21 @@ export default function Home() {
             const settlementSummary = await settleInvestments(winnerPlayer.id, loserPlayer.id, false);
             await replaceRevealedCard(p1, a1.card); await replaceRevealedCard(p2, a2.card);
             setDuelResultDialog({ winnerName: winnerPlayer.player_name, loserName: loserPlayer.player_name, winnerCard: winnerAction.card, loserCard: loserAction.card, winnerGained: settlementSummary.winnerGained, investmentBonus: settlementSummary.investmentBonus, loserLostInvestment: settlementSummary.loserLostInvestment });
-            newActions = [...newActions, { type: 'duel_result', pair: myPair, roundIndex: phase.duel_round_index ?? 0, winnerId: winnerPlayer.id, loserId: loserPlayer.id, winnerName: winnerPlayer.player_name, loserName: loserPlayer.player_name, winnerCard: winnerAction.card, loserCard: loserAction.card, winnerGained: settlementSummary.winnerGained, investmentBonus: settlementSummary.investmentBonus, loserLostInvestment: settlementSummary.loserLostInvestment }];
+            newActions = [...newActions, { type: 'duel_result', pair: myPair, roundIndex: freshPhase.duel_round_index ?? 0, winnerId: winnerPlayer.id, loserId: loserPlayer.id, winnerName: winnerPlayer.player_name, loserName: loserPlayer.player_name, winnerCard: winnerAction.card, loserCard: loserAction.card, winnerGained: settlementSummary.winnerGained, investmentBonus: settlementSummary.investmentBonus, loserLostInvestment: settlementSummary.loserLostInvestment }];
           } else {
             const settlementSummary = await settleInvestments(null, null, true);
             await replaceRevealedCard(p1, a1.card); await replaceRevealedCard(p2, a2.card);
             setDuelResultDialog({ winnerName: 'DRAW', loserName: 'DRAW', winnerCard: a1.card, loserCard: a2.card, winnerGained: settlementSummary.winnerGained, investmentBonus: settlementSummary.investmentBonus, loserLostInvestment: settlementSummary.loserLostInvestment });
-            newActions = [...newActions, { type: 'duel_result', pair: myPair, roundIndex: phase.duel_round_index ?? 0, winnerId: null, loserId: null, winnerName: 'DRAW', loserName: 'DRAW', winnerCard: a1.card, loserCard: a2.card, winnerGained: settlementSummary.winnerGained, investmentBonus: settlementSummary.investmentBonus, loserLostInvestment: settlementSummary.loserLostInvestment }];
+            newActions = [...newActions, { type: 'duel_result', pair: myPair, roundIndex: freshPhase.duel_round_index ?? 0, winnerId: null, loserId: null, winnerName: 'DRAW', loserName: 'DRAW', winnerCard: a1.card, loserCard: a2.card, winnerGained: settlementSummary.winnerGained, investmentBonus: settlementSummary.investmentBonus, loserLostInvestment: settlementSummary.loserLostInvestment }];
           }
-          const resolved = [...(phase.pairs_resolved || [])];
+          const resolved = [...(freshPhase.pairs_resolved || [])];
           const currentPairKey = getPairKey(myPair);
           const already = resolved.find((pair: string[]) => getPairKey(pair) === currentPairKey);
           if (!already) resolved.push(myPair);
-          await supabase.from('game_rooms').update({ current_phase: { ...phase, actions: newActions, pairs_resolved: resolved } }).eq('id', gameRoom.id);
+          await supabase.from('game_rooms').update({ current_phase: { ...freshPhase, actions: newActions, pairs_resolved: resolved } }).eq('id', gameRoom.id);
           const resolvedPairKeys = new Set(resolved.map((pair: string[]) => getPairKey(pair)));
           const allResolved = duelPairs.every((pair: string[]) => resolvedPairKeys.has(getPairKey(pair)));
-          if (allResolved) { const roundIndex = phase.duel_round_index || 0; await advanceAfterDuelRound(phase, newActions, roundIndex); }
+          if (allResolved) { const roundIndex = freshPhase.duel_round_index || 0; await advanceAfterDuelRound(freshPhase, newActions, roundIndex); }
         }
         break;
       }
@@ -801,7 +813,7 @@ export default function Home() {
         const taxResponses = afterTax.filter((a: any) => a.type === 'pay_tax' || a.type === 'block_tax' || (a.type === 'call_bluff' && (a.context === 'tax' || a.context === 'block_tax')));
         const respondedPlayers = taxResponses.map((r: any) => r.playerId);
         const pendingTaxBlocks = afterTax.filter((a: any) => a.type === 'block_tax' && (a.taxerId ?? lastTax.playerId) === lastTax.playerId);
-        const unresolvedBlocks = pendingTaxBlocks.filter((block: any) => !afterTax.some((r: any) => (r.type === 'call_bluff' && r.context === 'block_tax' && r.targetPlayerId === block.playerId && (r.taxerId ?? lastTax.playerId) === lastTax.playerId) || (r.type === 'ignore_block' && r.context === 'block_tax' && r.targetPlayerId === block.playerId && (r.taxerId ?? lastTax.playerId) === lastTax.playerId)));
+        const unresolvedBlocks = pendingTaxBlocks.filter((block: any) => !afterTax.some((r: any) => (r.type === 'call_bluff' && r.context === 'block_tax' && r.targetPlayerId === block.playerId && (r.taxerId ?? lastTax.playerId) === lastTax.playerId) || (r.type === 'ignore_block' && r.context === 'block_tax' && r.targetPlayerId === block.playerId && (r.taxerId ?? lastTax.playerId) === lastTax.playerId)) && !afterTax.some((r: any) => r.type === 'ignore_blocks'));
         if (unresolvedBlocks.length > 0) return false;
         const allResponded = taxedPlayers.every((id) => respondedPlayers.includes(id));
         if (!allResponded) return false;
@@ -1001,7 +1013,8 @@ export default function Home() {
     action.type === 'block_tax' && action.taxerId === currentPlayer?.id &&
     !phaseActions.some((response: any) =>
       (response.type === 'call_bluff' && response.targetPlayerId === action.playerId && response.context === 'block_tax') ||
-      (response.type === 'ignore_block' && response.targetPlayerId === action.playerId && response.context === 'block_tax')
+      (response.type === 'ignore_block' && response.targetPlayerId === action.playerId && response.context === 'block_tax') ||
+      response.type === 'ignore_blocks'
     )
   );
   const pendingStealBlocks = phaseActions.filter((action: any) =>
@@ -1317,8 +1330,22 @@ export default function Home() {
     <div className="h-[100dvh] m-0 p-0 bg-gray-900 text-white">
       <div className="game-shell h-[100dvh] overflow-hidden flex flex-col m-0 p-0">
 
-        {/* Left Sidebar */}
-        {leftSidebarOpen ? (
+        {/* Left Sidebar - collapsed strip always visible */}
+        <aside className="flex fixed left-0 top-0 h-full w-12 bg-slate-900/60 backdrop-blur-2xl border-r border-slate-800/30 flex-col z-40 items-center pt-4 shadow-[10px_0_30px_rgba(0,0,0,0.5)]">
+          <button onClick={() => setLeftSidebarOpen(true)} className="p-2 rounded-lg hover:bg-slate-700/60 text-cyan-300 transition-all" title="Expand Sidebar">
+            <ChevronRight className="w-4 h-4" />
+          </button>
+          <div className="flex-1 flex items-center justify-center">
+            <div className="flex flex-col items-center gap-3 text-slate-500">
+              <Trophy className="w-4 h-4" />
+              <Shield className="w-4 h-4" />
+              <TrendingUp className="w-4 h-4" />
+            </div>
+          </div>
+        </aside>
+
+        {/* Left Sidebar - expanded (desktop only) */}
+        {leftSidebarOpen && (
           <aside className="hidden xl:flex fixed left-0 top-0 h-full w-80 bg-slate-900/40 backdrop-blur-2xl border-r border-slate-800/30 flex-col z-40 shadow-[10px_0_30px_rgba(0,0,0,0.5)]">
             <div className="flex items-center justify-between p-4 border-b border-slate-700/30">
               <div className="text-sm font-bold text-cyan-300">Game Info</div>
@@ -1345,23 +1372,10 @@ export default function Home() {
               />
             </div>
           </aside>
-        ) : (
-          <aside className="hidden xl:flex fixed left-0 top-0 h-full w-12 bg-slate-900/60 backdrop-blur-2xl border-r border-slate-800/30 flex-col z-40 items-center pt-4 shadow-[10px_0_30px_rgba(0,0,0,0.5)]">
-            <button onClick={() => setLeftSidebarOpen(true)} className="p-2 rounded-lg hover:bg-slate-700/60 text-cyan-300 transition-all" title="Expand Sidebar">
-              <ChevronRight className="w-4 h-4" />
-            </button>
-            <div className="flex-1 flex items-center justify-center">
-              <div className="flex flex-col items-center gap-3 text-slate-500">
-                <Trophy className="w-4 h-4" />
-                <Shield className="w-4 h-4" />
-                <TrendingUp className="w-4 h-4" />
-              </div>
-            </div>
-          </aside>
         )}
 
         {/* Main Content */}
-        <div className={`h-full w-full pt-0 pb-[136px] sm:pb-[144px] md:pb-[156px] lg:pb-[164px] ${leftSidebarOpen ? 'xl:pl-80' : 'xl:pl-12'} ${rightSidebarOpen ? 'xl:pr-80' : 'xl:pr-12'} px-2 sm:px-3 md:px-5 overflow-y-auto overflow-x-hidden flex flex-col`}>
+        <div className={`h-full w-full pt-[52px] sm:pt-[56px] pb-[136px] sm:pb-[144px] md:pb-[156px] lg:pb-[164px] ${leftSidebarOpen ? 'xl:pl-80' : 'pl-12'} ${rightSidebarOpen ? 'xl:pr-80' : 'pr-12'} overflow-y-auto overflow-x-hidden flex flex-col`}>
           {/* Game Header */}
           <GameHeader
             room={gameRoom}
@@ -1371,9 +1385,12 @@ export default function Home() {
             getPhaseDisplay={getPhaseDisplay}
             winnerPlayerName={winnerPlayerName}
             currentPhase={currentPhase}
+            leftSidebarOpen={leftSidebarOpen}
+            rightSidebarOpen={rightSidebarOpen}
             onExit={handleExit}
           />
 
+          <div className="px-2 sm:px-3 md:px-5 flex-1 flex flex-col">
           <div className="h-4" />
 
           {/* Bluff/Action Banner */}
@@ -1416,6 +1433,7 @@ export default function Home() {
           onToggle={() => setRightSidebarOpen((prev) => !prev)}
         />
 
+        </div>
         {/* Hand Panel (bottom fixed) */}
         <HandPanel
           currentPlayer={currentPlayer}

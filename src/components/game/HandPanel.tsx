@@ -41,10 +41,10 @@ export default function HandPanel({
   onShowBluffModal, onChickenOut
 }: Props) {
   return (
-    <div className={`fixed bottom-0 left-0 right-0 z-40 bg-slate-950/92 backdrop-blur-xl border-t border-cyan-400/20 px-2 sm:px-3 md:px-6 pb-2 sm:pb-3 md:pb-4 pt-2 md:pt-3 shadow-[0_-10px_40px_rgba(0,0,0,0.8)] ${
-      leftSidebarOpen ? 'xl:left-[320px]' : 'xl:left-[48px]'
+    <div className={`fixed bottom-0 left-[48px] right-[48px] z-40 bg-slate-950/92 backdrop-blur-xl border-t border-cyan-400/20 px-2 sm:px-3 md:px-6 pb-2 sm:pb-3 md:pb-4 pt-2 md:pt-3 shadow-[0_-10px_40px_rgba(0,0,0,0.8)] ${
+      leftSidebarOpen ? 'xl:left-[320px]' : ''
     } ${
-      rightSidebarOpen ? 'xl:right-[320px]' : 'xl:right-[48px]'
+      rightSidebarOpen ? 'xl:right-[320px]' : ''
     }`}>
       <div className="absolute inset-0 bg-gradient-to-br from-cyan-400/5 to-fuchsia-500/5 pointer-events-none"></div>
       <div className="relative z-10 max-w-5xl mx-auto">

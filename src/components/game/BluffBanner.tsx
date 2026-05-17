@@ -19,6 +19,11 @@ interface Props {
   currentPlayer: Player;
   phaseActions: any[];
   callBluffContextAction: any | null;
+  bluffAlreadyCalledNotice?: {
+    callerName: string;
+    context: string;
+    action?: any;
+  } | null;
   pendingBlocks: PendingBlock[];
   pendingTaxBlocks: PendingBlock[];
   lastTaxAction: any;
@@ -31,11 +36,11 @@ interface Props {
 
 export default function BluffBanner({
   room, players, currentPlayer, phaseActions,
-  callBluffContextAction, pendingBlocks, pendingTaxBlocks,
+  callBluffContextAction, bluffAlreadyCalledNotice, pendingBlocks, pendingTaxBlocks,
   lastTaxAction, lastTaxIndex, currentPhase,
   hasRespondedToLastTax, onAction, onShowBluffModal
 }: Props) {
-  if (!(callBluffContextAction || pendingBlocks.length > 0)) return null;
+  if (!(callBluffContextAction || pendingBlocks.length > 0 || bluffAlreadyCalledNotice)) return null;
 
   const handleBlockTax = (blockClaimCount: 1 | 2 = 1) => {
     const target = callBluffContextAction;
@@ -84,7 +89,17 @@ export default function BluffBanner({
                   }
                 </p>
                 <p className="text-slate-300 text-sm md:text-lg font-semibold">
-                  {['steal', 'invest', 'insurance', 'lawsuit'].includes(callBluffContextAction.type) ? "Do you want to call their bluff?" : "Choose your response:"}
+                  {bluffAlreadyCalledNotice
+                    ? `Bluff already called by ${bluffAlreadyCalledNotice.callerName}.`
+                    : ['steal', 'invest', 'insurance', 'lawsuit'].includes(callBluffContextAction.type) ? "Do you want to call their bluff?" : "Choose your response:"}
+                </p>
+              </>
+            )}
+            {!callBluffContextAction && bluffAlreadyCalledNotice && (
+              <>
+                <p className="text-red-400 font-black text-base md:text-xl mb-2">Bluff already called</p>
+                <p className="text-slate-300 text-sm md:text-lg font-semibold">
+                  {bluffAlreadyCalledNotice.callerName} already called this bluff.
                 </p>
               </>
             )}
@@ -109,6 +124,7 @@ export default function BluffBanner({
 
         <BluffActions
           callBluffContextAction={callBluffContextAction}
+          bluffAlreadyCalledNotice={bluffAlreadyCalledNotice}
           currentPlayer={currentPlayer}
           lastTaxAction={lastTaxAction}
           lastTaxIndex={lastTaxIndex}
@@ -129,15 +145,25 @@ export default function BluffBanner({
 }
 
 function BluffActions({
-  callBluffContextAction, currentPlayer, lastTaxAction, lastTaxIndex,
+  callBluffContextAction, bluffAlreadyCalledNotice, currentPlayer, lastTaxAction, lastTaxIndex,
   phaseActions, currentPhase, hasRespondedToLastTax,
   onShowBluffModal, onBlockTax, onPayTax, onAcceptSteal,
   onIgnoreInvest, onIgnoreInsurance, onIgnoreLawsuit
 }: any) {
+  const showAlreadyCalled = () => (
+    <div className="text-slate-300 text-sm text-center bg-rose-500/10 border border-rose-300/25 rounded-xl p-3">
+      Bluff already called by <span className="font-black text-rose-200">{bluffAlreadyCalledNotice.callerName}</span>.
+    </div>
+  );
+
+  if (!callBluffContextAction && bluffAlreadyCalledNotice) {
+    return showAlreadyCalled();
+  }
+
   if (callBluffContextAction?.type === 'lawsuit') {
     return (
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 md:gap-3">
-        <button onClick={() => onShowBluffModal()} className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all">CALL BLUFF</button>
+        {bluffAlreadyCalledNotice ? showAlreadyCalled() : <button onClick={() => onShowBluffModal()} className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all">CALL BLUFF</button>}
         <button onClick={onIgnoreLawsuit} className="w-full py-2.5 px-3 rounded-lg border border-emerald-300/45 bg-emerald-500/15 hover:bg-emerald-400/25 text-emerald-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_18px_rgba(16,185,129,0.2)] transition-all">ACCEPT LAWSUIT</button>
       </div>
     );
@@ -147,7 +173,7 @@ function BluffActions({
     return (
       <div className="flex justify-end">
         <div className="w-full md:w-[380px] grid grid-cols-1 sm:grid-cols-2 gap-2 md:gap-3">
-          <button onClick={() => onShowBluffModal()} className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all">CALL BLUFF</button>
+          {bluffAlreadyCalledNotice ? showAlreadyCalled() : <button onClick={() => onShowBluffModal()} className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all">CALL BLUFF</button>}
           <button onClick={onAcceptSteal} className="w-full py-2.5 px-3 rounded-lg border border-emerald-300/45 bg-emerald-500/15 hover:bg-emerald-400/25 text-emerald-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_18px_rgba(16,185,129,0.2)] transition-all">{CARD_RULES['7'].ui.acceptLabel}</button>
         </div>
       </div>
@@ -167,7 +193,7 @@ function BluffActions({
           <button onClick={() => onBlockTax(1)} className="w-full py-2.5 px-3 rounded-lg border border-cyan-300/45 bg-cyan-500/15 hover:bg-cyan-400/25 text-cyan-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_18px_rgba(34,211,238,0.2)] transition-all">{CARD_RULES.K.ui.blockLabel}</button>
         )}
         <button onClick={onPayTax} className="w-full py-2.5 px-3 rounded-lg border border-emerald-300/45 bg-emerald-500/15 hover:bg-emerald-400/25 text-emerald-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_18px_rgba(16,185,129,0.2)] transition-all">PAY TAX</button>
-        <button onClick={() => onShowBluffModal()} className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all">CALL BLUFF</button>
+        {bluffAlreadyCalledNotice ? showAlreadyCalled() : <button onClick={() => onShowBluffModal()} className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all">CALL BLUFF</button>}
       </div>
     );
   }
@@ -175,7 +201,7 @@ function BluffActions({
   if (callBluffContextAction?.type === 'invest') {
     return (
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 md:gap-3">
-        <button onClick={() => onShowBluffModal()} className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all">CALL BLUFF</button>
+        {bluffAlreadyCalledNotice ? showAlreadyCalled() : <button onClick={() => onShowBluffModal()} className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all">CALL BLUFF</button>}
         <button onClick={onIgnoreInvest} className="py-2.5 bg-slate-700/90 hover:bg-slate-600 text-white font-black rounded-lg border border-slate-500 transition-all">IGNORE</button>
       </div>
     );
@@ -184,7 +210,7 @@ function BluffActions({
   if (callBluffContextAction?.type === 'insurance') {
     return (
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 md:gap-3">
-        <button onClick={() => onShowBluffModal()} className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all">CALL BLUFF</button>
+        {bluffAlreadyCalledNotice ? showAlreadyCalled() : <button onClick={() => onShowBluffModal()} className="w-full py-2.5 px-3 rounded-lg border border-rose-300/45 bg-rose-500/20 hover:bg-rose-400/30 text-rose-100 font-black text-[11px] uppercase tracking-[0.12em] shadow-[0_0_20px_rgba(244,63,94,0.22)] transition-all">CALL BLUFF</button>}
         <button onClick={onIgnoreInsurance} className="py-2.5 bg-slate-700/90 hover:bg-slate-600 text-white font-black rounded-lg border border-slate-500 transition-all">IGNORE</button>
       </div>
     );

@@ -185,10 +185,10 @@ export default function Home() {
   useEffect(() => {
     if (appState !== 'playing' || !gameRoom) return;
     if (gameRoom.current_phase?.duel_schedule) return;
-    supabase.from('game_rooms').select('*').eq('id', gameRoom.id).single().then(({ data }) => {
+    supabase.from('game_rooms').select('*').eq('id', gameRoom.id).maybeSingle().then(({ data }) => {
       if (data) setGameRoom(data);
     });
-  }, [appState, gameRoom?.id]);
+  }, [appState, gameRoom?.id, gameRoom?.current_phase?.duel_schedule]);
 
   // ── Duel dialog triggers (from App.tsx) ──
   useEffect(() => {
@@ -197,7 +197,12 @@ export default function Home() {
     const actions = phase?.actions || [];
     const lastAction = actions.length > 0 ? actions[actions.length - 1] : null;
     if (gameRoom.status === 'duel' && lastAction?.type === 'duel_start') {
-      const pair: string[] = lastAction.pair || phase.duel_pairs || [];
+      const duelPairs: string[][] = Array.isArray(lastAction.pairs)
+        ? lastAction.pairs
+        : Array.isArray(lastAction.pair?.[0])
+          ? lastAction.pair
+          : phase.duel_pairs || [];
+      const pair = duelPairs.find((duelPair: string[]) => duelPair.includes(currentPlayer.id)) || [];
       const roundIndex: number = lastAction.roundIndex ?? (phase.duel_round_index ?? 0);
       if (pair.includes(currentPlayer.id) && lastShownDuelStartIndex !== roundIndex) {
         const opponent = players.find(p => p.id === (pair[0] === currentPlayer.id ? pair[1] : pair[0]));
@@ -355,10 +360,6 @@ export default function Home() {
   const handleGameAction = async (action: any) => {
     if (!gameRoom || !currentPlayer) return;
 
-    await supabase.from('game_actions').insert({
-      game_room_id: gameRoom.id, player_id: action.playerId, action_type: action.type, action_data: action
-    });
-
     const getAvailableMoney = (player: Player) => getUninsuredMoney(player);
 
     const persistFinancialState = async (playerId: string, financialState: Pick<Player, 'money' | 'insurance_amount' | 'invested_amount'>) => {
@@ -407,11 +408,23 @@ export default function Home() {
       }).eq('id', gameRoom.id);
     };
 
-    const { data: freshRoom } = await supabase
-      .from('game_rooms').select('id, current_phase').eq('id', gameRoom.id).single();
+    const { data: freshRoom, error: freshRoomError } = await supabase
+      .from('game_rooms').select('id, status, current_phase').eq('id', gameRoom.id).maybeSingle();
+    if (freshRoomError || !freshRoom) {
+      console.warn('Skipping action because the room could not be refreshed:', freshRoomError);
+      return;
+    }
+    const freshStatus = freshRoom?.status || gameRoom.status;
     const freshPhase = freshRoom?.current_phase || gameRoom.current_phase || {};
     const existingActions = freshPhase.actions || [];
     let newActions = [...existingActions];
+    let modifiedPhaseForUpdate: any = null;
+    let shouldPersistActionLog = true;
+
+    const getRelevantTaxAction = (actions: any[], taxerId?: string) =>
+      [...actions].reverse().find((entry: any) =>
+        entry.type === 'tax' && (!taxerId || entry.playerId === taxerId)
+      );
 
     switch (action.type) {
       case 'tax': {
@@ -540,7 +553,7 @@ export default function Home() {
         break;
       }
       case 'block_tax': {
-        const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
+        const lastTax = getRelevantTaxAction(existingActions, action.taxerId);
         if (lastTax) action.taxerId = lastTax.playerId;
         if (action.amountPaid > 0) {
           const blocker = players.find((player) => player.id === action.playerId);
@@ -554,7 +567,7 @@ export default function Home() {
         newActions = [...existingActions, action]; break;
       }
       case 'pay_tax': {
-        const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
+        const lastTax = getRelevantTaxAction(existingActions, action.taxerId);
         const taxerId = lastTax?.playerId;
         const charge = lastTax?.charges?.[currentPlayer.id] || 0;
         const taxCancelled = [...existingActions].reverse().find((a) => a.type === 'call_bluff' && a.context === 'tax' && a.taxerId === taxerId && a.wasCorrect === true);
@@ -588,10 +601,10 @@ export default function Home() {
         break;
       }
       case 'call_bluff': {
-        if (gameRoom.status === 'duel' || gameRoom.current_phase?.phase === 'duel') break;
+        if (freshStatus === 'duel' || freshPhase?.phase === 'duel') { shouldPersistActionLog = false; break; }
         const bluffer = players.find(p => p.id === action.targetPlayerId);
         const caller = players.find(p => p.id === action.playerId);
-        const lastTax = [...existingActions].reverse().find(a => a.type === 'tax');
+        const lastTax = getRelevantTaxAction(existingActions, action.taxerId || (action.context === 'tax' ? action.targetPlayerId : undefined));
         if (!caller || !bluffer || !bluffer.cards) { newActions = [...existingActions, action]; break; }
         if (action.context === 'tax' && lastTax) action.taxerId = lastTax.playerId;
         const claimedCount = action.claimedCount || 1;
@@ -680,6 +693,34 @@ export default function Home() {
       case 'chicken_out': {
         const chickenPlayer = players.find(p => p.id === action.playerId);
         if (chickenPlayer) { const chickenFinancialState = receiveFromBank(chickenPlayer, 25); await persistFinancialState(chickenPlayer.id, chickenFinancialState); newActions = [...existingActions, { ...action, amount: 25 }]; }
+        break;
+      }
+      case 'rearrange_fixtures': {
+        const fixer = players.find(p => p.id === action.playerId);
+        if (!fixer || action.claimedCard !== 'Q') { newActions = [...existingActions, action]; break; }
+        const cost = action.claimCount === 2 ? 50 : 25;
+        if (!canAffordFromTotal(fixer, cost, { allowInsured: false })) { newActions = [...existingActions, action]; break; }
+        const targetIds: string[] = Array.isArray(action.targetIds) ? action.targetIds : action.targetId ? [action.targetId] : [];
+        if (targetIds.length !== 2) { newActions = [...existingActions, action]; break; }
+        const schedule: string[][][] = freshPhase.duel_schedule || [];
+        const currentRoundIndex = freshPhase.duel_round_index ?? 0;
+        const modifiedSchedule = schedule.map((round, ri) => {
+          if (ri <= currentRoundIndex) return round;
+          return round.map(pair => {
+            const [p1, p2] = pair;
+            let newP1 = p1, newP2 = p2;
+            if (p1 === targetIds[0]) newP1 = targetIds[1];
+            else if (p1 === targetIds[1]) newP1 = targetIds[0];
+            if (p2 === targetIds[0]) newP2 = targetIds[1];
+            else if (p2 === targetIds[1]) newP2 = targetIds[0];
+            return [newP1, newP2];
+          });
+        });
+        freshPhase.duel_schedule = modifiedSchedule;
+        modifiedPhaseForUpdate = freshPhase;
+        const fixerFinancialState = payBank(fixer, cost, { allowInsured: false });
+        await persistFinancialState(fixer.id, fixerFinancialState);
+        newActions = [...existingActions, { ...action, fee: cost, targetIds, targetId: targetIds[0], targetPlayerName: targetIds.map(id => players.find(p => p.id === id)?.player_name || '').join(', ') }];
         break;
       }
       case 'duel_card': {
@@ -782,20 +823,55 @@ export default function Home() {
       }
     }
 
+    if (shouldPersistActionLog) {
+      const { error: actionLogError } = await supabase.from('game_actions').insert({
+        game_room_id: freshRoom.id, player_id: action.playerId, action_type: action.type, action_data: action
+      });
+      if (actionLogError) {
+        console.warn('Non-blocking game action log insert failed:', actionLogError);
+      }
+    }
+
     if (action.type === 'duel_card') return;
 
     const shouldAdvanceTurn = () => {
+      const responseActionTypes = new Set([
+        'pay_tax',
+        'block_tax',
+        'call_bluff',
+        'ignore_block',
+        'ignore_blocks',
+        'ignore_invest',
+        'ignore_insurance',
+        'ignore_lawsuit',
+        'accept_steal',
+        'steal_confirm',
+      ]);
       if (action.type === 'chicken_out') return true;
       if (action.type === 'ignore_blocks') return true;
+      if (!freshPhase) return false;
       const activePlayers = players.filter(p => p.is_active);
-      const currentTurnPlayer = activePlayers[gameRoom.current_phase.currentPlayerIndex || 0];
+      const currentTurnPlayer = activePlayers[freshPhase.currentPlayerIndex || 0];
       const currentTurnPlayerId = currentTurnPlayer?.id;
       const lastTaxIdx = [...newActions].reduceRight((pos: number, a: any, idx: number) => pos !== -1 ? pos : (a.type === 'tax' && a.playerId === currentTurnPlayerId) ? idx : -1, -1);
       if (lastTaxIdx !== -1) {
         const lastTax = newActions[lastTaxIdx];
         const afterTax = newActions.slice(lastTaxIdx + 1);
+        const previousLastTaxIdx = [...existingActions].reduceRight((pos: number, a: any, idx: number) => pos !== -1 ? pos : (a.type === 'tax' && a.playerId === currentTurnPlayerId) ? idx : -1, -1);
+        const wasTaxResolvedBefore = previousLastTaxIdx !== -1 ? (() => {
+          const previousTax = existingActions[previousLastTaxIdx];
+          const previousAfterTax = existingActions.slice(previousLastTaxIdx + 1);
+          const previousTaxCancelled = previousAfterTax.some((a: any) => a.type === 'call_bluff' && a.context === 'tax' && a.taxerId === previousTax.playerId && a.wasCorrect === true && a.taxCancelled === true);
+          if (previousTaxCancelled) return true;
+          const previousTaxedPlayers = Object.entries(previousTax.charges || {}).filter(([, amount]) => (amount as number) > 0).map(([playerId]) => playerId);
+          const previousResponses = previousAfterTax.filter((a: any) => a.type === 'pay_tax' || a.type === 'block_tax' || (a.type === 'call_bluff' && (a.context === 'tax' || a.context === 'block_tax')));
+          const previousRespondedPlayers = previousResponses.map((r: any) => r.playerId);
+          const previousBlocks = previousAfterTax.filter((a: any) => a.type === 'block_tax' && (a.taxerId ?? previousTax.playerId) === previousTax.playerId);
+          const previousUnresolvedBlocks = previousBlocks.filter((block: any) => !previousAfterTax.some((r: any) => (r.type === 'call_bluff' && r.context === 'block_tax' && r.targetPlayerId === block.playerId && (r.taxerId ?? previousTax.playerId) === previousTax.playerId) || (r.type === 'ignore_block' && r.context === 'block_tax' && r.targetPlayerId === block.playerId && (r.taxerId ?? previousTax.playerId) === previousTax.playerId)) && !previousAfterTax.some((r: any) => r.type === 'ignore_blocks'));
+          return previousUnresolvedBlocks.length === 0 && previousTaxedPlayers.every((id) => previousRespondedPlayers.includes(id));
+        })() : false;
         const taxCancelled = afterTax.some((a: any) => a.type === 'call_bluff' && a.context === 'tax' && a.taxerId === lastTax.playerId && a.wasCorrect === true && a.taxCancelled === true);
-        if (taxCancelled) return true;
+        if (taxCancelled) return !wasTaxResolvedBefore;
         const taxedPlayers = Object.entries(lastTax.charges || {}).filter(([, amount]) => (amount as number) > 0).map(([playerId]) => playerId);
         const taxResponses = afterTax.filter((a: any) => a.type === 'pay_tax' || a.type === 'block_tax' || (a.type === 'call_bluff' && (a.context === 'tax' || a.context === 'block_tax')));
         const respondedPlayers = taxResponses.map((r: any) => r.playerId);
@@ -804,56 +880,83 @@ export default function Home() {
         if (unresolvedBlocks.length > 0) return false;
         const allResponded = taxedPlayers.every((id) => respondedPlayers.includes(id));
         if (!allResponded) return false;
+        return !wasTaxResolvedBefore;
       }
       const lastLawsuitIdx = [...newActions].reduceRight((pos: number, a: any, idx: number) => pos !== -1 ? pos : (a.type === 'lawsuit' && a.playerId === currentTurnPlayerId) ? idx : -1, -1);
       if (lastLawsuitIdx !== -1) {
         const lastLawsuit = newActions[lastLawsuitIdx];
         const lawsuitTargetIds: string[] = lastLawsuit.targetIds || (lastLawsuit.targetId ? [lastLawsuit.targetId] : []);
         const afterLawsuit = newActions.slice(lastLawsuitIdx + 1);
+        const previousLastLawsuitIdx = [...existingActions].reduceRight((pos: number, a: any, idx: number) => pos !== -1 ? pos : (a.type === 'lawsuit' && a.playerId === currentTurnPlayerId) ? idx : -1, -1);
+        const wasLawsuitResolvedBefore = previousLastLawsuitIdx !== -1 ? (() => {
+          const previousLawsuit = existingActions[previousLastLawsuitIdx];
+          const previousTargetIds: string[] = previousLawsuit.targetIds || (previousLawsuit.targetId ? [previousLawsuit.targetId] : []);
+          const previousAfter = existingActions.slice(previousLastLawsuitIdx + 1);
+          const previousCancelled = previousAfter.some((entry: any) => entry.type === 'call_bluff' && entry.context === 'lawsuit' && typeof entry.wasCorrect !== 'undefined');
+          const previousIgnored = new Set(previousAfter.filter((entry: any) => entry.type === 'ignore_lawsuit').map((entry: any) => entry.playerId));
+          const previousWrongCalls = new Set(previousAfter.filter((entry: any) => entry.type === 'call_bluff' && entry.context === 'lawsuit' && entry.targetPlayerId === previousLawsuit.playerId && entry.wasCorrect === false).map((entry: any) => entry.playerId));
+          return previousCancelled || previousTargetIds.every((targetId) => previousIgnored.has(targetId) || previousWrongCalls.has(targetId));
+        })() : false;
         const lawsuitCancelledByBluff = afterLawsuit.some((entry: any) => entry.type === 'call_bluff' && entry.context === 'lawsuit' && typeof entry.wasCorrect !== 'undefined');
         const ignoredTargetIds = new Set(afterLawsuit.filter((entry: any) => entry.type === 'ignore_lawsuit').map((entry: any) => entry.playerId));
         const wrongBluffResolvedTargetIds = new Set(afterLawsuit.filter((entry: any) => entry.type === 'call_bluff' && entry.context === 'lawsuit' && entry.targetPlayerId === lastLawsuit.playerId && entry.wasCorrect === false).map((entry: any) => entry.playerId));
         const lawsuitResolved = lawsuitCancelledByBluff || lawsuitTargetIds.every((targetId) => ignoredTargetIds.has(targetId) || wrongBluffResolvedTargetIds.has(targetId));
         if (!lawsuitResolved) return false;
-        if ((action.type === 'call_bluff' && action.context === 'lawsuit') || action.type === 'ignore_lawsuit') return true;
+        if ((action.type === 'call_bluff' && action.context === 'lawsuit') || action.type === 'ignore_lawsuit') return !wasLawsuitResolvedBefore;
       }
       const lastStealIdx = [...newActions].reduceRight((pos: number, a: any, idx: number) => pos !== -1 ? pos : (a.type === 'steal' && a.playerId === currentTurnPlayerId) ? idx : -1, -1);
       if (lastStealIdx !== -1) {
         const lastSteal = newActions[lastStealIdx];
         const stealTargetIds: string[] = lastSteal.targetIds || (lastSteal.targetId ? [lastSteal.targetId] : []);
         const afterSteal = newActions.slice(lastStealIdx + 1);
+        const previousLastStealIdx = [...existingActions].reduceRight((pos: number, a: any, idx: number) => pos !== -1 ? pos : (a.type === 'steal' && a.playerId === currentTurnPlayerId) ? idx : -1, -1);
+        const wasStealResolvedBefore = previousLastStealIdx !== -1 ? (() => {
+          const previousSteal = existingActions[previousLastStealIdx];
+          const previousTargetIds: string[] = previousSteal.targetIds || (previousSteal.targetId ? [previousSteal.targetId] : []);
+          const previousAfter = existingActions.slice(previousLastStealIdx + 1);
+          const previousCorrectCall = previousAfter.some((a: any) => a.type === 'call_bluff' && a.context === 'steal' && previousTargetIds.includes(a.playerId) && a.targetPlayerId === previousSteal.playerId && a.wasCorrect === true);
+          const previousConfirmed = previousAfter.some((a: any) => a.type === 'steal_confirm' && a.playerId === previousSteal.playerId && (a.targetIds || [a.targetId]).every((targetId: string) => previousTargetIds.includes(targetId)));
+          return previousCorrectCall || previousConfirmed;
+        })() : false;
         const wasCorrectStealBluffCalled = afterSteal.some((a: any) => a.type === 'call_bluff' && a.context === 'steal' && stealTargetIds.includes(a.playerId) && a.targetPlayerId === lastSteal.playerId && a.wasCorrect === true);
         const acceptedTargets = new Set(afterSteal.filter((entry: any) => entry.type === 'accept_steal' && (entry.thiefId === lastSteal.playerId || !entry.thiefId)).map((entry: any) => entry.playerId));
         const wasStealConfirmed = afterSteal.some((a: any) => a.type === 'steal_confirm' && a.playerId === lastSteal.playerId && (a.targetIds || [a.targetId]).every((targetId: string) => stealTargetIds.includes(targetId)));
         const stealResolved = wasCorrectStealBluffCalled || wasStealConfirmed || (stealTargetIds.length > 1 && acceptedTargets.size >= stealTargetIds.length && wasStealConfirmed);
         if (!stealResolved) return false;
+        return (wasCorrectStealBluffCalled || wasStealConfirmed) && !wasStealResolvedBefore;
       }
       const lastInvestIdx = [...newActions].reduceRight((pos: number, a: any, idx: number) => pos !== -1 ? pos : (a.type === 'invest' && a.playerId === currentTurnPlayerId) ? idx : -1, -1);
       if (lastInvestIdx !== -1) {
         const afterInvest = newActions.slice(lastInvestIdx + 1);
+        const previousLastInvestIdx = [...existingActions].reduceRight((pos: number, a: any, idx: number) => pos !== -1 ? pos : (a.type === 'invest' && a.playerId === currentTurnPlayerId) ? idx : -1, -1);
+        const wasInvestResolvedBefore = previousLastInvestIdx !== -1 && existingActions.slice(previousLastInvestIdx + 1).some((a: any) => (a.type === 'call_bluff' && a.context === 'invest' && typeof a.wasCorrect !== 'undefined') || a.type === 'ignore_invest');
         const investResolved = afterInvest.some((a: any) => (a.type === 'call_bluff' && a.context === 'invest' && typeof a.wasCorrect !== 'undefined') || a.type === 'ignore_invest');
         if (!investResolved) return false;
-        if ((action.type === 'call_bluff' && action.context === 'invest') || action.type === 'ignore_invest') return true;
+        if ((action.type === 'call_bluff' && action.context === 'invest') || action.type === 'ignore_invest') return !wasInvestResolvedBefore;
       }
       const lastInsuranceIdx = [...newActions].reduceRight((pos: number, a: any, idx: number) => pos !== -1 ? pos : (a.type === 'insurance' && a.playerId === currentTurnPlayerId) ? idx : -1, -1);
       if (lastInsuranceIdx !== -1) {
         const afterInsurance = newActions.slice(lastInsuranceIdx + 1);
+        const previousLastInsuranceIdx = [...existingActions].reduceRight((pos: number, a: any, idx: number) => pos !== -1 ? pos : (a.type === 'insurance' && a.playerId === currentTurnPlayerId) ? idx : -1, -1);
+        const wasInsuranceResolvedBefore = previousLastInsuranceIdx !== -1 && existingActions.slice(previousLastInsuranceIdx + 1).some((a: any) => (a.type === 'call_bluff' && a.context === 'insurance' && typeof a.wasCorrect !== 'undefined') || a.type === 'ignore_insurance');
         const insuranceResolved = afterInsurance.some((a: any) => (a.type === 'call_bluff' && a.context === 'insurance' && typeof a.wasCorrect !== 'undefined') || a.type === 'ignore_insurance');
         if (!insuranceResolved) return false;
-        if ((action.type === 'call_bluff' && action.context === 'insurance') || action.type === 'ignore_insurance') return true;
+        if ((action.type === 'call_bluff' && action.context === 'insurance') || action.type === 'ignore_insurance') return !wasInsuranceResolvedBefore;
       }
-      return true;
+      if (responseActionTypes.has(action.type)) return false;
+      return action.playerId === currentTurnPlayerId;
     };
 
     if (newActions !== existingActions) {
+      const phaseForUpdate = modifiedPhaseForUpdate || freshPhase;
       await supabase.from('game_rooms').update({
-        current_phase: { ...gameRoom.current_phase, actions: newActions }
+        current_phase: { ...phaseForUpdate, actions: newActions }
       }).eq('id', gameRoom.id);
     }
 
     if (shouldAdvanceTurn()) {
       const currentActivePlayers = players.filter(p => p.is_active);
-      const currentIndex = gameRoom.current_phase.currentPlayerIndex || 0;
+      const currentIndex = freshPhase.currentPlayerIndex || 0;
       const currentTurnPlayerId = currentActivePlayers[currentIndex]?.id ?? currentPlayer.id;
       const { data: latestPlayersForTurn } = await supabase
         .from('players').select('*').eq('game_room_id', gameRoom.id).order('player_index', { ascending: true });
@@ -862,24 +965,25 @@ export default function Home() {
       if (latestActivePlayers.length === 0) return;
       const currentTurnIndexInLatest = latestActivePlayers.findIndex((player) => player.id === currentTurnPlayerId);
       const nextIndex = currentTurnIndexInLatest === -1 ? currentIndex % latestActivePlayers.length : (currentTurnIndexInLatest + 1) % latestActivePlayers.length;
-      await supabase.from('game_rooms').update({ current_phase: { ...gameRoom.current_phase, currentPlayerIndex: nextIndex, actions: newActions } }).eq('id', gameRoom.id);
+      const phaseForAdvance = modifiedPhaseForUpdate || freshPhase;
+      await supabase.from('game_rooms').update({ current_phase: { ...phaseForAdvance, currentPlayerIndex: nextIndex, actions: newActions } }).eq('id', gameRoom.id);
       if (nextIndex === 0) {
-        if (gameRoom.status === 'transaction_1') {
+        if (freshStatus === 'transaction_1') {
           await supabase.from('game_rooms').update({
             status: 'transaction_2',
-            current_phase: { ...gameRoom.current_phase, round: gameRoom.current_phase.round ?? ((gameRoom.current_phase.duel_round_index ?? 0) + 1), phase: 'transaction', currentPlayerIndex: 0, actions: [] }
+            current_phase: { ...phaseForAdvance, round: phaseForAdvance.round ?? ((phaseForAdvance.duel_round_index ?? 0) + 1), phase: 'transaction', currentPlayerIndex: 0, actions: [] }
           }).eq('id', gameRoom.id);
-        } else if (gameRoom.status === 'transaction_2') {
-          const schedule = gameRoom.current_phase.duel_schedule && gameRoom.current_phase.duel_schedule.length > 0
-            ? gameRoom.current_phase.duel_schedule : generateDuelSchedule(players.map((player) => player.id));
-          const roundIndex = gameRoom.current_phase.duel_round_index ?? 0;
+        } else if (freshStatus === 'transaction_2') {
+          const schedule = phaseForAdvance.duel_schedule && phaseForAdvance.duel_schedule.length > 0
+            ? phaseForAdvance.duel_schedule : generateDuelSchedule(players.map((player) => player.id));
+          const roundIndex = phaseForAdvance.duel_round_index ?? 0;
           const pairs = getPlayablePairsForRound(schedule, roundIndex, latestPlayersSnapshot);
           if (pairs.length === 0) {
-            await advanceAfterDuelRound({ ...gameRoom.current_phase, duel_schedule: schedule, duel_round_index: roundIndex, duel_pairs: pairs, pairs_resolved: [] }, [], roundIndex);
+            await advanceAfterDuelRound({ ...phaseForAdvance, duel_schedule: schedule, duel_round_index: roundIndex, duel_pairs: pairs, pairs_resolved: [] }, [], roundIndex);
           } else {
             await supabase.from('game_rooms').update({
               status: 'duel',
-              current_phase: { phase: 'duel', round: gameRoom.current_phase.round ?? (roundIndex + 1), duel_schedule: schedule, duel_round_index: roundIndex, duel_pairs: pairs, pairs_resolved: [], actions: [{ type: 'duel_start', pair: pairs, roundIndex }] }
+              current_phase: { phase: 'duel', round: phaseForAdvance.round ?? (roundIndex + 1), duel_schedule: schedule, duel_round_index: roundIndex, duel_pairs: pairs, pairs_resolved: [], actions: [{ type: 'duel_start', pairs, roundIndex }] }
             }).eq('id', gameRoom.id);
           }
         }
@@ -914,7 +1018,17 @@ export default function Home() {
   });
 
   const latestDuelResult = [...phaseActions].reverse().find((a: any) => a.type === 'duel_result') || null;
-  const duelSchedule = gameRoom?.current_phase?.duel_schedule || [];
+  const storedDuelSchedule = gameRoom?.current_phase?.duel_schedule || [];
+  const currentDuelPairsForBoard = gameRoom?.current_phase?.duel_pairs || [];
+  const generatedDuelScheduleForBoard = players.length >= 2 ? generateDuelSchedule(players.map((player) => player.id)) : [];
+  const hasStoredDuelSchedule = storedDuelSchedule.length > 0;
+  const duelSchedule = hasStoredDuelSchedule
+    ? storedDuelSchedule
+    : currentDuelPairsForBoard.length > 0
+      ? [currentDuelPairsForBoard]
+      : currentPhase !== 'waiting'
+        ? generatedDuelScheduleForBoard
+        : [];
   const currentDuelRoundIndex = gameRoom?.current_phase?.duel_round_index ?? 0;
   const resolvedPairKeys = new Set(((gameRoom?.current_phase?.pairs_resolved || []) as string[][]).map((pair) => getPairKey(pair)));
   const playerById = new Map(players.map((player) => [player.id, player]));
@@ -926,7 +1040,8 @@ export default function Home() {
     return { player, bets, total };
   });
 
-  const fixtureRounds = duelSchedule.map((pairs: string[][], roundIndex: number) => {
+  const fixtureRounds = duelSchedule.map((pairs: string[][], scheduleIndex: number) => {
+    const roundIndex = hasStoredDuelSchedule ? scheduleIndex : currentDuelRoundIndex;
     const scheduledPlayerIds = new Set(pairs.flat());
     const skippedPlayers = players.filter((player) => !scheduledPlayerIds.has(player.id));
     return { roundIndex, pairs, skippedPlayers };
@@ -942,11 +1057,80 @@ export default function Home() {
     : false;
   const showTaxResponse = lastTaxAction && lastTaxAction.playerId !== currentPlayer?.id && !hasRespondedToLastTax && currentPhase !== 'duel';
 
+  const findOtherBluffCall = (claimAction: any, afterClaim: any[]) => {
+    if (!currentPlayer) return null;
+    return afterClaim.find((response: any) =>
+      response.type === 'call_bluff' &&
+      response.playerId !== currentPlayer.id &&
+      response.context === claimAction.type &&
+      response.targetPlayerId === claimAction.playerId
+    ) || null;
+  };
+
+  const bluffAlreadyCalledNotice = [...phaseActions].reverse().reduce((notice: any, action: any) => {
+    if (notice || currentPhase === 'duel' || !currentPlayer) return notice;
+    if (action.playerId !== currentTurnPlayer?.id) return null;
+    const actionIndex = phaseActions.findIndex((entry: any) => entry === action);
+    const afterAction = actionIndex !== -1 ? phaseActions.slice(actionIndex + 1) : [];
+    const otherBluffCall = findOtherBluffCall(action, afterAction);
+    if (!otherBluffCall) return null;
+
+    const caller = players.find((player) => player.id === otherBluffCall.playerId);
+    const baseNotice = {
+      action,
+      callerId: otherBluffCall.playerId,
+      callerName: caller?.player_name || 'Another player',
+      context: otherBluffCall.context,
+    };
+
+    if (action.type === 'tax') {
+      const hasMyTaxCharge = action.playerId !== currentPlayer.id && (action.charges?.[currentPlayer.id] || 0) > 0;
+      const hasMyResponse = afterAction.some(
+        (response: any) => ((response.type === 'block_tax' || response.type === 'pay_tax') && response.playerId === currentPlayer.id) ||
+          (response.type === 'call_bluff' && response.playerId === currentPlayer.id && response.context === 'tax')
+      );
+      return hasMyTaxCharge && !hasMyResponse ? baseNotice : null;
+    }
+
+    if (action.type === 'steal') {
+      const targetIds: string[] = action.targetIds || (action.targetId ? [action.targetId] : []);
+      const hasMyResponse = afterAction.some(
+        (response: any) => (response.type === 'accept_steal' && response.playerId === currentPlayer.id) ||
+          (response.type === 'call_bluff' && response.playerId === currentPlayer.id && response.context === 'steal')
+      );
+      return targetIds.includes(currentPlayer.id) && !hasMyResponse ? baseNotice : null;
+    }
+
+    if (action.type === 'lawsuit') {
+      const targetIds: string[] = action.targetIds || (action.targetId ? [action.targetId] : []);
+      const hasMyResponse = afterAction.some(
+        (response: any) => (response.type === 'ignore_lawsuit' && response.playerId === currentPlayer.id) ||
+          (response.type === 'call_bluff' && response.playerId === currentPlayer.id && response.context === 'lawsuit')
+      );
+      return targetIds.includes(currentPlayer.id) && !hasMyResponse ? baseNotice : null;
+    }
+
+    if (action.type === 'invest' || action.type === 'insurance') {
+      const ignoreActionType = action.type === 'invest' ? 'ignore_invest' : 'ignore_insurance';
+      const hasMyResponse = afterAction.some(
+        (response: any) => (response.type === ignoreActionType && response.playerId === currentPlayer.id) ||
+          (response.type === 'call_bluff' && response.playerId === currentPlayer.id && response.context === action.type)
+      );
+      return action.playerId !== currentPlayer.id && !hasMyResponse ? baseNotice : null;
+    }
+
+    return null;
+  }, null);
+
   const callBluffContextAction = [...phaseActions].reverse().find((a: any) => {
     if (currentPhase === 'duel') return false;
     if (a.type === 'tax') {
       const idx = phaseActions.findIndex((x: any) => x === a);
       const afterTax = idx !== -1 ? phaseActions.slice(idx + 1) : [];
+      const taxCancelledByBluff = afterTax.some(
+        (r: any) => r.type === 'call_bluff' && r.context === 'tax' && r.targetPlayerId === a.playerId && r.wasCorrect === true
+      );
+      if (taxCancelledByBluff) return false;
       const hasRespondedToThisTax = afterTax.some(
         (r: any) => ((r.type === 'block_tax' || r.type === 'pay_tax') && r.playerId === currentPlayer?.id) ||
           (r.type === 'call_bluff' && r.playerId === currentPlayer?.id && (r.context === 'tax' || r.context === 'block_tax'))
@@ -955,7 +1139,9 @@ export default function Home() {
       return a.playerId !== currentPlayer?.id && myCharge && !hasRespondedToThisTax;
     }
     if (a.type === 'block_tax') {
-      return a.taxerId === currentPlayer?.id && !phaseActions.some(
+      const idx = phaseActions.findIndex((x: any) => x === a);
+      const afterBlock = idx !== -1 ? phaseActions.slice(idx + 1) : [];
+      return a.taxerId === currentPlayer?.id && !afterBlock.some(
         (r: any) => (r.type === 'call_bluff' && r.context === 'block_tax' && r.targetPlayerId === a.playerId) ||
           (r.type === 'ignore_block' && r.context === 'block_tax' && r.targetPlayerId === a.playerId)
       );
@@ -977,12 +1163,14 @@ export default function Home() {
       if (a.playerId === currentPlayer?.id) return false;
       const idx = phaseActions.findIndex((x: any) => x === a);
       const afterInvest = phaseActions.slice(idx + 1);
-      const resolved = afterInvest.some((r: any) => (r.type === 'call_bluff' && r.context === 'invest' && r.targetPlayerId === a.playerId && typeof r.wasCorrect !== 'undefined') || r.type === 'ignore_invest');
+      const resolved = afterInvest.some((r: any) => (r.type === 'call_bluff' && r.context === 'invest' && r.targetPlayerId === a.playerId && typeof r.wasCorrect !== 'undefined') || (r.type === 'ignore_invest' && r.playerId === currentPlayer?.id));
       return !resolved;
     }
     if (a.type === 'insurance') {
-      return a.playerId !== currentPlayer?.id && !phaseActions.some(
-        (r: any) => (r.type === 'call_bluff' && r.context === 'insurance' && r.targetPlayerId === a.playerId) || r.type === 'ignore_insurance'
+      const idx = phaseActions.findIndex((x: any) => x === a);
+      const afterInsurance = idx !== -1 ? phaseActions.slice(idx + 1) : [];
+      return a.playerId !== currentPlayer?.id && !afterInsurance.some(
+        (r: any) => (r.type === 'call_bluff' && r.context === 'insurance' && r.targetPlayerId === a.playerId) || (r.type === 'ignore_insurance' && r.playerId === currentPlayer?.id)
       );
     }
     if (a.type === 'lawsuit') {
@@ -998,7 +1186,7 @@ export default function Home() {
 
   const pendingTaxBlocks = phaseActions.filter((action: any) =>
     action.type === 'block_tax' && action.taxerId === currentPlayer?.id &&
-    !phaseActions.some((response: any) =>
+    !phaseActions.slice(phaseActions.findIndex((entry: any) => entry === action) + 1).some((response: any) =>
       (response.type === 'call_bluff' && response.targetPlayerId === action.playerId && response.context === 'block_tax') ||
       (response.type === 'ignore_block' && response.targetPlayerId === action.playerId && response.context === 'block_tax') ||
       response.type === 'ignore_blocks'
@@ -1014,7 +1202,7 @@ export default function Home() {
   const pendingBlocks = [...pendingTaxBlocks];
 
   const taxedByLatest = !!lastTaxAction && lastTaxAction.playerId !== currentPlayer?.id && (lastTaxAction.charges?.[currentPlayer?.id || ''] || 0) > 0;
-  const canCallBluff = currentPhase !== 'duel' && (!!callBluffContextAction || pendingBlocks.length > 0 || (taxedByLatest && !hasRespondedToLastTax));
+  const canCallBluff = currentPhase !== 'duel' && !!callBluffContextAction && !bluffAlreadyCalledNotice;
   const canUseHandActions = isMyTurn && currentPhase !== 'duel' && currentPhase !== 'finished' && !showTaxResponse && !canCallBluff;
 
   // Auto-collapse hand on other's turn
@@ -1026,8 +1214,11 @@ export default function Home() {
   // Auto-resolve insurance bluff
   useEffect(() => {
     if (!callBluffContextAction || callBluffContextAction.type !== 'insurance') return;
-    const resolved = phaseActions.some(
-      (a: any) => (a.type === 'call_bluff' && a.context === 'insurance' && typeof a.wasCorrect !== 'undefined') || a.type === 'ignore_insurance'
+    const actionIndex = phaseActions.findIndex((entry: any) => entry === callBluffContextAction);
+    const afterAction = actionIndex !== -1 ? phaseActions.slice(actionIndex + 1) : [];
+    const resolved = afterAction.some(
+      (a: any) => (a.type === 'call_bluff' && a.context === 'insurance' && a.targetPlayerId === callBluffContextAction.playerId && typeof a.wasCorrect !== 'undefined') ||
+        (a.type === 'ignore_insurance' && a.playerId === currentPlayer?.id)
     );
     if (resolved) return;
     const timer = setTimeout(() => { handleGameAction({ type: 'ignore_insurance', playerId: currentPlayer?.id }); }, 5000);
@@ -1037,8 +1228,11 @@ export default function Home() {
   // Auto-resolve invest bluff
   useEffect(() => {
     if (!callBluffContextAction || callBluffContextAction.type !== 'invest') return;
-    const resolved = phaseActions.some(
-      (a: any) => (a.type === 'call_bluff' && a.context === 'invest' && typeof a.wasCorrect !== 'undefined') || a.type === 'ignore_invest'
+    const actionIndex = phaseActions.findIndex((entry: any) => entry === callBluffContextAction);
+    const afterAction = actionIndex !== -1 ? phaseActions.slice(actionIndex + 1) : [];
+    const resolved = afterAction.some(
+      (a: any) => (a.type === 'call_bluff' && a.context === 'invest' && a.targetPlayerId === callBluffContextAction.playerId && typeof a.wasCorrect !== 'undefined') ||
+        (a.type === 'ignore_invest' && a.playerId === currentPlayer?.id)
     );
     if (resolved) return;
     const timer = setTimeout(() => { handleGameAction({ type: 'ignore_invest', playerId: currentPlayer?.id }); }, 5000);
@@ -1048,7 +1242,9 @@ export default function Home() {
   // Auto-resolve tax: if taxed and no response in 30s, auto-pay
   useEffect(() => {
     if (!callBluffContextAction || callBluffContextAction.type !== 'tax') return;
-    const resolved = phaseActions.some(
+    const actionIndex = phaseActions.findIndex((entry: any) => entry === callBluffContextAction);
+    const afterAction = actionIndex !== -1 ? phaseActions.slice(actionIndex + 1) : [];
+    const resolved = afterAction.some(
       (a: any) => (a.type === 'pay_tax' && a.playerId === currentPlayer?.id) ||
         (a.type === 'block_tax' && a.playerId === currentPlayer?.id) ||
         (a.type === 'call_bluff' && a.playerId === currentPlayer?.id && (a.context === 'tax' || a.context === 'block_tax'))
@@ -1068,7 +1264,9 @@ export default function Home() {
   // Auto-resolve lawsuit: if sued and no response in 30s, auto-accept
   useEffect(() => {
     if (!callBluffContextAction || callBluffContextAction.type !== 'lawsuit') return;
-    const resolved = phaseActions.some(
+    const actionIndex = phaseActions.findIndex((entry: any) => entry === callBluffContextAction);
+    const afterAction = actionIndex !== -1 ? phaseActions.slice(actionIndex + 1) : [];
+    const resolved = afterAction.some(
       (a: any) => (a.type === 'call_bluff' && a.context === 'lawsuit' && a.playerId === currentPlayer?.id) ||
         (a.type === 'ignore_lawsuit' && a.playerId === currentPlayer?.id)
     );
@@ -1080,7 +1278,9 @@ export default function Home() {
   // Auto-resolve steal: if targeted by steal and no response in 30s, auto-accept
   useEffect(() => {
     if (!callBluffContextAction || callBluffContextAction.type !== 'steal') return;
-    const resolved = phaseActions.some(
+    const actionIndex = phaseActions.findIndex((entry: any) => entry === callBluffContextAction);
+    const afterAction = actionIndex !== -1 ? phaseActions.slice(actionIndex + 1) : [];
+    const resolved = afterAction.some(
       (a: any) => (a.type === 'call_bluff' && a.context === 'steal' && a.playerId === currentPlayer?.id) ||
         (a.type === 'accept_steal' && a.playerId === currentPlayer?.id)
     );
@@ -1164,7 +1364,7 @@ export default function Home() {
     const phaseActions = gameRoom?.current_phase?.actions || [];
     const lastAction = phaseActions[phaseActions.length - 1];
     const actionKey = lastAction
-      ? `${phaseActions.length - 1}:${lastAction.type}:${lastAction.playerId ?? ''}:${lastAction.targetPlayerId ?? ''}:${lastAction.targetId ?? ''}:${lastAction.context ?? ''}:${String(lastAction.wasCorrect ?? '')}:${lastAction.thiefId ?? ''}:${lastAction.timestamp ?? lastAction.ts ?? Date.now()}`
+      ? `${phaseActions.length - 1}:${lastAction.type}:${lastAction.playerId ?? ''}:${lastAction.targetPlayerId ?? ''}:${lastAction.targetId ?? ''}:${(lastAction.targetIds || []).join('|')}:${lastAction.context ?? ''}:${String(lastAction.wasCorrect ?? '')}:${lastAction.thiefId ?? ''}:${lastAction.timestamp ?? lastAction.ts ?? ''}`
       : '';
     if (!lastAction || actionKey === lastProcessedActionKey) return;
 
@@ -1221,6 +1421,7 @@ export default function Home() {
   };
 
   const toggleTargetSelection = (playerId: string, limit: number) => {
+    if (limit === 0 || !playerId) { setSelectedTargetIds([]); return; }
     setSelectedTargetIds((current) => {
       if (current.includes(playerId)) return current.filter((id) => id !== playerId);
       if (current.length >= limit) return current;
@@ -1249,7 +1450,7 @@ export default function Home() {
     const action: any = { type, playerId: currentPlayer?.id, claimedCard, claimCount, timestamp: Date.now() };
     switch (type) {
       case 'tax':
-        if (claimedCard === 'K') { action.amount = claimCount === 2 ? 50 : 25; setPendingAction(action); handleGameAction(action); }
+        if (claimedCard === 'K') { action.amount = claimCount === 2 ? 50 : 25; handleGameAction(action); }
         break;
       case 'insurance':
         if (claimedCard === '4' && getUninsuredMoney(currentPlayer || {} as Player) >= (claimCount === 2 ? FIXED_INSURANCE_AMOUNT * 2 : FIXED_INSURANCE_AMOUNT)) { action.amount = claimCount === 2 ? FIXED_INSURANCE_AMOUNT * 2 : FIXED_INSURANCE_AMOUNT; handleGameAction(action); }
@@ -1275,7 +1476,7 @@ export default function Home() {
           if (!hasValidSelection || getUninsuredMoney(currentPlayer || {} as Player) < cost) return;
           const allTargetsValid = selectedTargetIds.every((playerId) => { const target = players.find((player) => player.id === playerId); const vulnerable = target ? Math.max(getUninsuredMoney(target), 0) : 0; return vulnerable > 0; });
           if (!allTargetsValid) return;
-          action.targetIds = selectedTargetIds; action.targetId = selectedTargetIds[0]; action.cost = cost; setPendingAction(action); handleGameAction(action);
+          action.targetIds = selectedTargetIds; action.targetId = selectedTargetIds[0]; action.cost = cost; handleGameAction(action);
         }
         break;
       case 'steal':
@@ -1292,10 +1493,15 @@ export default function Home() {
         }
         break;
       }
+      case 'rearrange_fixtures':
+        if (claimedCard === 'Q' && selectedTargetIds.length === 2 && getUninsuredMoney(currentPlayer || {} as Player) >= (claimCount === 2 ? 50 : 25)) {
+          action.targetIds = [...selectedTargetIds]; action.targetId = selectedTargetIds[0]; handleGameAction(action);
+        }
+        break;
       case 'chicken_out':
         handleGameAction({ type: 'chicken_out', playerId: currentPlayer?.id }); break;
     }
-    setShowActionModal(false); setClaimedCard(null); setSelectedTargetIds([]); setInvestAmount(100); setSecondaryInvestAmount(100);
+    setShowActionModal(false); setClaimedCard(null); setSelectedTargetIds([]); setInvestAmount(100); setSecondaryInvestAmount(100); setPendingAction(null);
   };
 
   const handleBlockTaxEvt = (blockClaimCount: 1 | 2 = 1) => {
@@ -1325,7 +1531,7 @@ export default function Home() {
   const handleIgnoreLawsuitEvt = () => handleGameAction({ type: 'ignore_lawsuit', playerId: currentPlayer?.id });
 
   const handleCallBluffFn = () => {
-    const target = pendingAction || callBluffContextAction;
+    const target = callBluffContextAction || pendingAction;
     if (!target) return;
     handleGameAction({ type: 'call_bluff', playerId: currentPlayer?.id, targetPlayerId: target.playerId, claimedCard: target.claimedCard, claimedCount: target.claimCount || 1, context: target.type, taxerId: target.type === 'block_tax' ? target.taxerId : target.type === 'tax' ? target.playerId : undefined });
     setShowBluffModal(false); setPendingAction(null);
@@ -1494,6 +1700,17 @@ export default function Home() {
           <div className="px-2 sm:px-3 md:px-5 flex-1 flex flex-col">
           <div className="h-4" />
 
+          <div className={`mb-2 ${leftSidebarOpen ? 'xl:hidden' : 'xl:block'}`}>
+            <DuelFixturesPanel
+              fixtureRounds={fixtureRounds}
+              currentDuelRoundIndex={currentDuelRoundIndex}
+              playerById={playerById}
+              resolvedPairKeys={resolvedPairKeys}
+              room={gameRoom}
+              latestDuelResult={latestDuelResult}
+            />
+          </div>
+
           {/* Player Status Bar */}
           <div className="mb-2 bg-slate-900/40 backdrop-blur border border-slate-700/30 rounded-lg py-1 px-2">
             <PlayerStatusBar
@@ -1514,6 +1731,7 @@ export default function Home() {
             currentPlayer={currentPlayer}
             phaseActions={phaseActions}
             callBluffContextAction={callBluffContextAction}
+            bluffAlreadyCalledNotice={bluffAlreadyCalledNotice}
             pendingBlocks={pendingBlocks}
             pendingTaxBlocks={pendingTaxBlocks}
             lastTaxAction={lastTaxAction}
@@ -1521,7 +1739,7 @@ export default function Home() {
             currentPhase={currentPhase}
             hasRespondedToLastTax={hasRespondedToLastTax}
             onAction={handleGameAction}
-            onShowBluffModal={() => setShowBluffModal(true)}
+            onShowBluffModal={() => { setPendingAction(callBluffContextAction); setShowBluffModal(true); }}
           />
 
           {/* Poker Table */}
@@ -1573,9 +1791,7 @@ export default function Home() {
           onDuelCardSelect={handleDuelCardSelect}
           onDuelCardConfirm={handleDuelCardConfirm}
           onShowBluffModal={() => {
-            if (!pendingAction) {
-              setPendingAction(callBluffContextAction);
-            }
+            setPendingAction(callBluffContextAction);
             setShowBluffModal(true);
           }}
           onChickenOut={() => handleGameAction({ type: 'chicken_out', playerId: currentPlayer.id })}

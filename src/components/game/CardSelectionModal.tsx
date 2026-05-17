@@ -112,7 +112,8 @@ export function ExitModal({ show, onConfirmExit, onCancel }: Pick<Props, 'show' 
 
 export function BluffConfirmModal({ show, pendingAction, callBluffContextAction, players, onCallBluff, onCancel }: Pick<Props, 'show' | 'pendingAction' | 'callBluffContextAction' | 'players' | 'onCallBluff' | 'onCancel'>) {
   if (!show) return null;
-  const targetName = pendingAction ? players?.find(p => p.id === pendingAction.playerId)?.player_name : callBluffContextAction ? players?.find(p => p.id === callBluffContextAction.playerId)?.player_name : 'Unknown';
+  const targetAction = callBluffContextAction || pendingAction;
+  const targetName = targetAction ? players?.find(p => p.id === targetAction.playerId)?.player_name : 'Unknown';
   return (
     <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-3" onClick={onCancel}>
       <div className="bg-gradient-to-br from-slate-900/95 via-slate-900 to-slate-950 rounded-2xl p-4 md:p-5 max-w-sm w-full border border-cyan-300/35 shadow-[0_20px_55px_rgba(0,0,0,0.65)] relative overflow-hidden" onClick={(e) => e.stopPropagation()}>

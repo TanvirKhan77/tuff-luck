@@ -1119,6 +1119,9 @@ video {
 .border-green-500\/30{
   border-color: rgb(34 197 94 / 0.3);
 }
+.border-orange-200\/40{
+  border-color: rgb(254 215 170 / 0.4);
+}
 .border-orange-300{
   --tw-border-opacity: 1;
   border-color: rgb(253 186 116 / var(--tw-border-opacity, 1));
@@ -1131,6 +1134,12 @@ video {
 }
 .border-orange-400\/35{
   border-color: rgb(251 146 60 / 0.35);
+}
+.border-orange-400\/50{
+  border-color: rgb(251 146 60 / 0.5);
+}
+.border-orange-400\/55{
+  border-color: rgb(251 146 60 / 0.55);
 }
 .border-red-300\/30{
   border-color: rgb(252 165 165 / 0.3);
@@ -1153,6 +1162,9 @@ video {
 }
 .border-rose-300\/20{
   border-color: rgb(253 164 175 / 0.2);
+}
+.border-rose-300\/25{
+  border-color: rgb(253 164 175 / 0.25);
 }
 .border-rose-300\/30{
   border-color: rgb(253 164 175 / 0.3);
@@ -1333,6 +1345,9 @@ video {
 .bg-orange-500\/20{
   background-color: rgb(249 115 22 / 0.2);
 }
+.bg-orange-500\/25{
+  background-color: rgb(249 115 22 / 0.25);
+}
 .bg-red-500{
   --tw-bg-opacity: 1;
   background-color: rgb(239 68 68 / var(--tw-bg-opacity, 1));
@@ -1373,6 +1388,9 @@ video {
 }
 .bg-slate-800\/20{
   background-color: rgb(30 41 59 / 0.2);
+}
+.bg-slate-800\/50{
+  background-color: rgb(30 41 59 / 0.5);
 }
 .bg-slate-800\/90{
   background-color: rgb(30 41 59 / 0.9);
@@ -1479,6 +1497,11 @@ video {
 .from-orange-400{
   --tw-gradient-from: #fb923c var(--tw-gradient-from-position);
   --tw-gradient-to: rgb(251 146 60 / 0) var(--tw-gradient-to-position);
+  --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to);
+}
+.from-orange-500{
+  --tw-gradient-from: #f97316 var(--tw-gradient-from-position);
+  --tw-gradient-to: rgb(249 115 22 / 0) var(--tw-gradient-to-position);
   --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to);
 }
 .from-orange-600{
@@ -2025,6 +2048,10 @@ video {
   --tw-text-opacity: 1;
   color: rgb(255 228 230 / var(--tw-text-opacity, 1));
 }
+.text-rose-200{
+  --tw-text-opacity: 1;
+  color: rgb(254 205 211 / var(--tw-text-opacity, 1));
+}
 .text-rose-300{
   --tw-text-opacity: 1;
   color: rgb(253 164 175 / var(--tw-text-opacity, 1));
@@ -2067,6 +2094,10 @@ video {
 .text-white{
   --tw-text-opacity: 1;
   color: rgb(255 255 255 / var(--tw-text-opacity, 1));
+}
+.text-yellow-400{
+  --tw-text-opacity: 1;
+  color: rgb(250 204 21 / var(--tw-text-opacity, 1));
 }
 .placeholder-slate-500::-moz-placeholder{
   --tw-placeholder-opacity: 1;
@@ -2220,6 +2251,11 @@ video {
 .shadow-\[0_8px_20px_rgba\(239\2c 68\2c 68\2c 0\.35\)\]{
   --tw-shadow: 0 8px 20px rgba(239,68,68,0.35);
   --tw-shadow-colored: 0 8px 20px var(--tw-shadow-color);
+  box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow);
+}
+.shadow-\[0_8px_22px_rgba\(251\2c 146\2c 60\2c 0\.32\)\]{
+  --tw-shadow: 0 8px 22px rgba(251,146,60,0.32);
+  --tw-shadow-colored: 0 8px 22px var(--tw-shadow-color);
   box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow);
 }
 .shadow-\[0_8px_22px_rgba\(34\2c 211\2c 238\2c 0\.32\)\]{
@@ -2454,6 +2490,10 @@ body {
   border-color: rgb(103 232 249 / 0.4);
 }
 
+.hover\:border-orange-300\/40:hover{
+  border-color: rgb(253 186 116 / 0.4);
+}
+
 .hover\:border-red-400:hover{
   --tw-border-opacity: 1;
   border-color: rgb(248 113 113 / var(--tw-border-opacity, 1));
@@ -2520,6 +2560,12 @@ body {
   --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to);
 }
 
+.hover\:from-orange-400:hover{
+  --tw-gradient-from: #fb923c var(--tw-gradient-from-position);
+  --tw-gradient-to: rgb(251 146 60 / 0) var(--tw-gradient-to-position);
+  --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to);
+}
+
 .hover\:from-red-400:hover{
   --tw-gradient-from: #f87171 var(--tw-gradient-from-position);
   --tw-gradient-to: rgb(248 113 113 / 0) var(--tw-gradient-to-position);
@@ -2555,6 +2601,11 @@ body {
 .hover\:text-cyan-100:hover{
   --tw-text-opacity: 1;
   color: rgb(207 250 254 / var(--tw-text-opacity, 1));
+}
+
+.hover\:text-orange-100:hover{
+  --tw-text-opacity: 1;
+  color: rgb(255 237 213 / var(--tw-text-opacity, 1));
 }
 
 .hover\:text-yellow-300:hover{
@@ -3085,8 +3136,16 @@ body {
     grid-column: span 5 / span 5;
   }
 
+  .xl\:block{
+    display: block;
+  }
+
   .xl\:flex{
     display: flex;
+  }
+
+  .xl\:hidden{
+    display: none;
   }
 
   .xl\:pl-80{

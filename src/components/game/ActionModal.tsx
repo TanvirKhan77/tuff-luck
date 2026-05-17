@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import type { CardType, GameRoom, Player } from '@/src/lib/supabase';
 import { CARDS } from '@/src/lib/supabase';
 import { CARD_RULES, getCardIcon, getUninsuredMoney, getSpendableMoney, getUpcomingDuelPairs } from '@/src/lib/gameLogic';
@@ -73,7 +74,7 @@ export default function ActionModal({
               <button onClick={() => onAction('tax')} className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/40 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]">{claimCount === 2 ? 'Charge Double Tax $50' : CARD_RULES.K.ui.actionLabel}</button>
             )}
 
-            {claimedCard === 'Q' && <BribeContent claimCount={claimCount} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} players={players} onToggleTarget={onToggleTarget} onAction={onAction} />}
+            {claimedCard === 'Q' && <BribeContent claimCount={claimCount} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} players={players} onToggleTarget={onToggleTarget} onAction={onAction} room={room} />}
             {claimedCard === 'J' && <InvestContent claimCount={claimCount} upcomingDuelists={upcomingDuelists} selectedTargetIds={selectedTargetIds} maxBetAmount={maxBetAmount} investAmount={investAmount} secondaryInvestAmount={secondaryInvestAmount} onToggleTarget={onToggleTarget} onInvestAmountChange={onInvestAmountChange} onSecondaryInvestAmountChange={onSecondaryInvestAmountChange} onAction={onAction} />}
             {claimedCard === 'A' && <LawsuitContent claimCount={claimCount} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} players={players} onToggleTarget={onToggleTarget} onAction={onAction} />}
             {claimedCard === '7' && <StealContent claimCount={claimCount} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} onToggleTarget={onToggleTarget} onAction={onAction} />}
@@ -87,10 +88,61 @@ export default function ActionModal({
   );
 }
 
-function BribeContent({ claimCount, activePlayers, currentPlayer, selectedTargetIds, players, onToggleTarget, onAction }: any) {
+function BribeContent({ claimCount, activePlayers, currentPlayer, selectedTargetIds, players, onToggleTarget, onAction, room }: any) {
   const getAvailableMoney = (p: Player) => getUninsuredMoney(p);
+  const [mode, setMode] = useState<'bribe' | 'fix_match'>('bribe');
+  const duelSchedule = room?.current_phase?.duel_schedule || [];
+  const currentRoundIndex = room?.current_phase?.duel_round_index ?? 0;
+  const futureRounds = duelSchedule.filter((_: any, i: number) => i > currentRoundIndex);
+
+  const switchMode = (newMode: 'bribe' | 'fix_match') => {
+    setMode(newMode);
+    onToggleTarget('', 0);
+  };
+
+  if (mode === 'fix_match') {
+    return (
+      <>
+        <div className="flex gap-2 mb-2">
+          <button onClick={() => switchMode('bribe')} className="flex-1 py-1.5 rounded-lg border text-[10px] font-black uppercase tracking-[0.08em] bg-slate-800 text-slate-200 border-slate-600 hover:border-cyan-300/40">Bribe Insurance</button>
+          <button className="flex-1 py-1.5 rounded-lg border text-[10px] font-black uppercase tracking-[0.08em] bg-orange-500/20 text-orange-200 border-orange-400/50">Fix Match</button>
+        </div>
+        <p className="text-slate-300 text-[11px] font-semibold mb-2">Swap two players' positions in the duel schedule (${claimCount === 2 ? 50 : 25}). Only affects future rounds.</p>
+        {futureRounds.length > 0 && (
+          <div className="mb-2 p-2 rounded-lg bg-slate-800/50 border border-slate-700">
+            <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.1em] mb-1">Current Fixtures:</p>
+            {futureRounds.map((round: string[][], ri: number) => (
+              <div key={ri} className="text-[10px] text-slate-300 leading-relaxed">
+                <span className="text-cyan-300 font-bold">R{currentRoundIndex + ri + 2}:</span> {round.map((pair: string[]) => {
+                  const p1 = players.find((p: Player) => p.id === pair[0]);
+                  const p2 = players.find((p: Player) => p.id === pair[1]);
+                  return `${p1?.player_name || '?'} 🆚 ${p2?.player_name || '?'}`;
+                }).join(' | ')}
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="text-slate-400 text-xs mb-1">Select 2 players to swap:</p>
+        <div className="space-y-2 max-h-40 overflow-y-auto">
+          {activePlayers.filter((p: Player) => p.id !== currentPlayer.id).map((p: Player) => (
+            <button key={p.id} onClick={() => onToggleTarget(p.id, 2)} className={`w-full py-2.5 px-3 rounded-lg font-black text-[11px] uppercase tracking-[0.08em] transition-all border ${selectedTargetIds.includes(p.id) ? 'bg-orange-500/25 border-orange-400/55 text-orange-100' : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-orange-300/40 hover:text-orange-100'}`}>{p.player_name} ({p.cards?.length || 0} cards)</button>
+          ))}
+        </div>
+        {selectedTargetIds.length === 2 && getAvailableMoney(currentPlayer) >= (claimCount === 2 ? 50 : 25) && (
+          <button onClick={() => onAction('rearrange_fixtures')} className="w-full py-2.5 bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-400 hover:to-red-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-orange-200/40 transition-all shadow-[0_8px_22px_rgba(251,146,60,0.32)] mt-2">{claimCount === 2 ? 'Fix Matches $50' : 'Fix Match $25'}</button>
+        )}
+        {selectedTargetIds.length !== 2 && <p className="text-yellow-400 text-[10px] text-center mt-1">Select exactly 2 players to swap.</p>}
+        {getAvailableMoney(currentPlayer) < (claimCount === 2 ? 50 : 25) && <p className="text-red-400 text-sm text-center mt-1">Need ${claimCount === 2 ? 50 : 25} uninsured money!</p>}
+      </>
+    );
+  }
+
   return (
     <>
+      <div className="flex gap-2 mb-2">
+        <button className="flex-1 py-1.5 rounded-lg border text-[10px] font-black uppercase tracking-[0.08em] bg-cyan-500/20 text-cyan-200 border-cyan-400/50">Bribe Insurance</button>
+        <button onClick={() => switchMode('fix_match')} className="flex-1 py-1.5 rounded-lg border text-[10px] font-black uppercase tracking-[0.08em] bg-slate-800 text-slate-200 border-slate-600 hover:border-cyan-300/40">Fix Match</button>
+      </div>
       <p className="text-slate-400 text-sm">{CARD_RULES.Q.ui.targetPrompt}</p>
       <div className="space-y-2 max-h-40 overflow-y-auto">
         {activePlayers.filter((p: Player) => p.id !== currentPlayer.id && p.insurance_amount > 0).map((p: Player) => (

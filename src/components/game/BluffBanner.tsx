@@ -11,6 +11,8 @@ interface PendingBlock {
   taxerId?: string;
   thiefId?: string;
   claimedCard: string;
+  blockedAmount?: number;
+  amountPaid?: number;
 }
 
 interface Props {
@@ -90,7 +92,9 @@ export default function BluffBanner({
                 </p>
                 <p className="text-slate-300 text-sm md:text-lg font-semibold">
                   {bluffAlreadyCalledNotice
-                    ? `Bluff already called by ${bluffAlreadyCalledNotice.callerName}.`
+                    ? callBluffContextAction.type === 'tax'
+                      ? `Bluff already called by ${bluffAlreadyCalledNotice.callerName}. Pay tax or block tax.`
+                      : `Bluff already called by ${bluffAlreadyCalledNotice.callerName}.`
                     : ['steal', 'invest', 'insurance', 'lawsuit'].includes(callBluffContextAction.type) ? "Do you want to call their bluff?" : "Choose your response:"}
                 </p>
               </>
@@ -111,7 +115,7 @@ export default function BluffBanner({
                     <div key={`tax-${idx}`} className="bg-slate-900/70 rounded-xl p-3 border border-cyan-300/25 shadow-lg">
                       <p className="text-slate-200 font-bold mb-3">{players.find(p => p.id === block.playerId)?.player_name} blocked your Count Taxula claim</p>
                       <div className="flex flex-col sm:flex-row gap-2">
-                        <button onClick={() => onAction({ type: 'call_bluff', playerId: currentPlayer.id, targetPlayerId: block.playerId, claimedCard: 'K', context: 'block_tax', taxerId: block.taxerId })} className="flex-1 py-2.5 bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white font-black rounded-lg border border-red-300/40 transition-all shadow-[0_8px_24px_rgba(239,68,68,0.35)]">CALL BLUFF</button>
+                        <button onClick={() => onAction({ type: 'call_bluff', playerId: currentPlayer.id, targetPlayerId: block.playerId, claimedCard: 'K', context: 'block_tax', taxerId: block.taxerId, blockedAmount: block.blockedAmount })} className="flex-1 py-2.5 bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white font-black rounded-lg border border-red-300/40 transition-all shadow-[0_8px_24px_rgba(239,68,68,0.35)]">CALL BLUFF</button>
                         <button onClick={() => onAction({ type: 'ignore_block', playerId: currentPlayer.id, targetPlayerId: block.playerId, context: 'block_tax', taxerId: block.taxerId })} className="flex-1 py-2.5 bg-slate-700/90 hover:bg-slate-600 text-white font-black rounded-lg border border-slate-500 transition-all">IGNORE</button>
                       </div>
                     </div>
@@ -152,7 +156,8 @@ function BluffActions({
 }: any) {
   const showAlreadyCalled = () => (
     <div className="text-slate-300 text-sm text-center bg-rose-500/10 border border-rose-300/25 rounded-xl p-3">
-      Bluff already called by <span className="font-black text-rose-200">{bluffAlreadyCalledNotice.callerName}</span>.
+      Bluff already called by <span className="font-black text-rose-200">{bluffAlreadyCalledNotice.callerName}</span>
+      {callBluffContextAction?.type === 'tax' ? '; pay tax or block tax.' : '.'}
     </div>
   );
 

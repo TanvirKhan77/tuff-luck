@@ -59,7 +59,11 @@ function getPlayerStatuses({
 
       const needsResponse = phaseActions.some((a: any) => {
         if (a.type === 'tax' && a.playerId !== player.id && (a.charges?.[player.id] || 0) > 0) {
-          return !phaseActions.slice(phaseActions.indexOf(a) + 1).some(
+          const afterTax = phaseActions.slice(phaseActions.indexOf(a) + 1);
+          const taxCancelled = afterTax.some(
+            (r: any) => r.type === 'call_bluff' && r.context === 'tax' && (r.taxerId ?? r.targetPlayerId) === a.playerId && r.wasCorrect === true && r.taxCancelled === true
+          );
+          return !taxCancelled && !afterTax.some(
             (r: any) => r.playerId === player.id && (r.type === 'pay_tax' || r.type === 'block_tax' || (r.type === 'call_bluff' && (r.context === 'tax' || r.context === 'block_tax')))
           );
         }
@@ -80,7 +84,10 @@ function getPlayerStatuses({
           }
         }
         if (a.type === 'block_tax' && a.taxerId === player.id) {
-          return !phaseActions.slice(phaseActions.indexOf(a) + 1).some(
+          const taxCancelled = phaseActions.some(
+            (r: any) => r.type === 'call_bluff' && r.context === 'tax' && (r.taxerId ?? r.targetPlayerId) === a.taxerId && r.wasCorrect === true && r.taxCancelled === true
+          );
+          return !taxCancelled && !phaseActions.slice(phaseActions.indexOf(a) + 1).some(
             (r: any) => (r.type === 'call_bluff' && r.context === 'block_tax' && r.targetPlayerId === a.playerId) || (r.type === 'ignore_block' && r.context === 'block_tax' && r.targetPlayerId === a.playerId) || r.type === 'ignore_blocks'
           );
         }

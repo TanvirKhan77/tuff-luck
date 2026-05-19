@@ -4,6 +4,8 @@ import { AlertTriangle } from 'lucide-react';
 import type { Player, GameRoom, CardType } from '@/src/lib/supabase';
 import { CARDS } from '@/src/lib/supabase';
 import { CARD_RULES } from '@/src/lib/gameLogic';
+import CountdownTimer from './CountdownTimer';
+import { getPlayerColor, getPlayerAvatar } from '@/src/lib/playerConfig';
 
 interface PendingBlock {
   type: string;
@@ -32,6 +34,7 @@ interface Props {
   lastTaxIndex: number;
   currentPhase: string;
   hasRespondedToLastTax: boolean;
+  timerDuration: number;
   onAction: (action: any) => void;
   onShowBluffModal: () => void;
 }
@@ -40,9 +43,22 @@ export default function BluffBanner({
   room, players, currentPlayer, phaseActions,
   callBluffContextAction, bluffAlreadyCalledNotice, pendingBlocks, pendingTaxBlocks,
   lastTaxAction, lastTaxIndex, currentPhase,
-  hasRespondedToLastTax, onAction, onShowBluffModal
+  hasRespondedToLastTax, timerDuration, onAction, onShowBluffModal
 }: Props) {
   if (!(callBluffContextAction || pendingBlocks.length > 0 || bluffAlreadyCalledNotice)) return null;
+
+  const renderPlayer = (playerId: string) => {
+    const p = players.find(p => p.id === playerId);
+    if (!p) return <span className="text-slate-300">Unknown</span>;
+    const idx = p.player_index ?? 0;
+    const color = getPlayerColor(idx);
+    const avatar = getPlayerAvatar(idx);
+    return (
+      <span className={`font-black ${color.text}`}>
+        {avatar} {p.player_name}
+      </span>
+    );
+  };
 
   const handleBlockTax = (blockClaimCount: 1 | 2 = 1) => {
     const target = callBluffContextAction;
@@ -77,17 +93,18 @@ export default function BluffBanner({
     <div className="bg-slate-900/85 backdrop-blur-xl border border-cyan-300/35 rounded-2xl p-3 md:p-4 mb-4 md:mb-6 shadow-[0_0_30px_rgba(56,189,248,0.18)] relative overflow-hidden lg:mr-2">
       <div className="absolute inset-0 bg-gradient-to-r from-cyan-500/10 via-blue-500/10 to-fuchsia-500/10"></div>
       <div className="relative z-10">
-        <div className="flex items-center gap-3 md:gap-4 mb-3 md:mb-4">
-          <div className="w-8 h-8 bg-cyan-400/30 border border-cyan-300/50 rounded-xl flex items-center justify-center shadow-lg">
-            <AlertTriangle className="w-5 h-5 text-white" />
-          </div>
-          <div className="min-w-0">
+        <div className="flex items-center gap-3 md:gap-4 mb-3 md:mb-4 w-full justify-between">
+          <div className="flex items-center gap-3 md:gap-4 min-w-0">
+            <div className="w-8 h-8 bg-cyan-400/30 border border-cyan-300/50 rounded-xl flex items-center justify-center shadow-lg shrink-0">
+              <AlertTriangle className="w-5 h-5 text-white" />
+            </div>
+            <div className="min-w-0">
             {callBluffContextAction && (
               <>
                 <p className="text-red-400 font-black text-base md:text-xl mb-2">
                   {callBluffContextAction.type === 'steal'
-                    ? `${players.find(p => p.id === callBluffContextAction.playerId)?.player_name} (${CARD_RULES['7'].name}) seized your hand!`
-                    : `${players.find(p => p.id === callBluffContextAction.playerId)?.player_name} claims to have ${CARDS[callBluffContextAction.claimedCard as CardType]?.name ?? callBluffContextAction.claimedCard ?? 'a card'}`
+                    ? <>{renderPlayer(callBluffContextAction.playerId)} ({CARD_RULES['7'].name}) seized your hand!</>
+                    : <>{renderPlayer(callBluffContextAction.playerId)} claims to have {CARDS[callBluffContextAction.claimedCard as CardType]?.name ?? callBluffContextAction.claimedCard ?? 'a card'}</>
                   }
                 </p>
                 <p className="text-slate-300 text-sm md:text-lg font-semibold">
@@ -113,7 +130,7 @@ export default function BluffBanner({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
                   {pendingTaxBlocks.map((block, idx) => (
                     <div key={`tax-${idx}`} className="bg-slate-900/70 rounded-xl p-3 border border-cyan-300/25 shadow-lg">
-                      <p className="text-slate-200 font-bold mb-3">{players.find(p => p.id === block.playerId)?.player_name} blocked your Count Taxula claim</p>
+                      <p className="text-slate-200 font-bold mb-3">{renderPlayer(block.playerId)} blocked your Count Taxula claim</p>
                       <div className="flex flex-col sm:flex-row gap-2">
                         <button onClick={() => onAction({ type: 'call_bluff', playerId: currentPlayer.id, targetPlayerId: block.playerId, claimedCard: 'K', context: 'block_tax', taxerId: block.taxerId, blockedAmount: block.blockedAmount })} className="flex-1 py-2.5 bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white font-black rounded-lg border border-red-300/40 transition-all shadow-[0_8px_24px_rgba(239,68,68,0.35)]">CALL BLUFF</button>
                         <button onClick={() => onAction({ type: 'ignore_block', playerId: currentPlayer.id, targetPlayerId: block.playerId, context: 'block_tax', taxerId: block.taxerId })} className="flex-1 py-2.5 bg-slate-700/90 hover:bg-slate-600 text-white font-black rounded-lg border border-slate-500 transition-all">IGNORE</button>
@@ -123,6 +140,12 @@ export default function BluffBanner({
                 </div>
               </>
             )}
+          </div>
+          </div>
+          <div className="shrink-0">
+          {callBluffContextAction && timerDuration > 0 && (
+            <CountdownTimer duration={timerDuration} resetKey={callBluffContextAction.type + (callBluffContextAction.playerId || '')} />
+          )}
           </div>
         </div>
 

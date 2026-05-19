@@ -1,6 +1,7 @@
 'use client';
 
 import type { Player } from '@/src/lib/supabase';
+import { getPlayerColor, getPlayerAvatar } from '@/src/lib/playerConfig';
 
 interface PlayerStatus {
   id: string;
@@ -127,19 +128,21 @@ export default function PlayerStatusBar(props: Props) {
   const currentPlayerId = props.currentPlayer?.id;
 
   return (
-    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-1">
+    <div className="flex items-center justify-end gap-1.5 overflow-x-auto no-scrollbar px-1">
       {statuses.map(s => {
         const cfg = STATUS_CONFIG[s.status];
         const isCurrent = s.id === currentPlayerId;
+        const pcolor = getPlayerColor(s.index);
+        const avatar = getPlayerAvatar(s.index);
         return (
           <div
             key={s.id}
             className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md border ${cfg.bg} ${cfg.pulse} shrink-0 ${isCurrent ? 'ring-1 ring-white/20' : ''}`}
             title={`${s.name}: ${s.label}`}
           >
-            <div className={`w-1.5 h-1.5 rounded-full ${cfg.dot} shadow-[0_0_4px_currentColor]`} />
-            <span className="text-[9px] font-bold text-slate-300 leading-none hidden sm:inline">{s.name}</span>
-            <span className="text-[9px] font-bold text-slate-300 leading-none sm:hidden">{s.index + 1}</span>
+            <div className={`w-1.5 h-1.5 rounded-full ${pcolor.dot} shadow-[0_0_4px_currentColor]`} />
+            <span className="text-[9px] leading-none hidden sm:inline">{avatar} <span className={`font-bold ${pcolor.text}`}>{s.name}</span></span>
+            <span className="text-[9px] font-bold text-slate-300 leading-none sm:hidden">{avatar} {s.index + 1}</span>
             <span className="text-[8px] text-slate-400 leading-none hidden md:inline">{s.label}</span>
           </div>
         );

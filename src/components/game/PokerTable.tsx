@@ -3,6 +3,7 @@
 import { Shield, TrendingUp } from 'lucide-react';
 import type { Player } from '@/src/lib/supabase';
 import { getUninsuredMoney } from '@/src/lib/gameLogic';
+import { getPlayerColor, getPlayerAvatar } from '@/src/lib/playerConfig';
 
 interface Props {
   activePlayers: Player[];
@@ -24,15 +25,20 @@ export default function PokerTable({ activePlayers, currentPlayer, players, view
           const currentIdx = activePlayers.findIndex(p => p.id === currentPlayer.id);
           const relativeIdx = (idx - currentIdx + total) % total;
           const angle = (relativeIdx / total) * 360 - 180;
-          const radius = viewportWidth < 480 ? 86 : viewportWidth < 640 ? 100 : viewportWidth < 768 ? 134 : viewportWidth < 1024 ? 200 : 248;
-          const x = Math.sin((angle * Math.PI) / 180) * radius;
-          const y = -Math.cos((angle * Math.PI) / 180) * radius;
+          const baseRadius = viewportWidth < 480 ? 86 : viewportWidth < 640 ? 100 : viewportWidth < 768 ? 134 : viewportWidth < 1024 ? 200 : 248;
+          const hMultiplier = viewportWidth < 480 ? 1.6 : viewportWidth < 640 ? 1.8 : viewportWidth < 768 ? 1.75 : 1.85;
+          const radiusX = baseRadius * hMultiplier;
+          const verticalShift = viewportWidth < 480 ? 20 : viewportWidth < 640 ? 25 : viewportWidth < 768 ? 30 : 50;
+          const x = Math.sin((angle * Math.PI) / 180) * radiusX;
+          const y = -Math.cos((angle * Math.PI) / 180) * baseRadius - Math.abs(Math.sin((angle * Math.PI) / 180)) * verticalShift;
 
           const investActions = unresolvedInvestments.filter((a) => a.targetId === player.id);
           const investmentsByInvestor: Record<string, number> = {};
           for (const action of investActions) investmentsByInvestor[action.playerId] = (investmentsByInvestor[action.playerId] || 0) + (action.amount || 0);
           const totalInvestedOnPlayer = Object.values(investmentsByInvestor).reduce((s, a) => s + a, 0);
 
+          const color = getPlayerColor(idx);
+          const avatar = getPlayerAvatar(idx);
           return (
             <div key={player.id} className="absolute transform -translate-x-1/2 -translate-y-1/2" style={{ left: `calc(50% + ${x}px)`, top: `calc(50% + ${y}px)` }}>
               <div className={`bg-slate-950/95 backdrop-blur-md rounded-lg sm:rounded-xl md:rounded-2xl p-1.5 sm:p-2 md:p-3 border shadow-2xl min-w-[110px] sm:min-w-[140px] md:min-w-[170px] ${player.id === currentPlayer.id ? 'border-cyan-300 shadow-cyan-400/30' : room.current_phase?.currentPlayerIndex === idx && currentPhase !== 'duel' ? 'border-orange-300 shadow-orange-300/30' : 'border-slate-700 shadow-slate-900/20'} hover:shadow-xl transition-all duration-300 transform md:hover:scale-105 relative overflow-hidden`}>
@@ -40,7 +46,7 @@ export default function PokerTable({ activePlayers, currentPlayer, players, view
                 <div className="relative z-10">
                   <div className="flex items-center justify-between mb-1 sm:mb-2 gap-1">
                     <div className="flex items-center gap-1 sm:gap-2 min-w-0">
-                      <div className={`w-5 h-5 xs:w-6 xs:h-6 sm:w-7 sm:h-7 md:w-8 md:h-8 rounded-full flex items-center justify-center font-black text-white text-[9px] xs:text-[10px] sm:text-[11px] md:text-sm shadow-lg shrink-0 ${player.id === currentPlayer.id ? 'bg-gradient-to-br from-cyan-300 to-cyan-500 text-slate-950' : 'bg-gradient-to-br from-slate-500 to-slate-700'}`}>{idx + 1}</div>
+                      <div className={`w-5 h-5 xs:w-6 xs:h-6 sm:w-7 sm:h-7 md:w-8 md:h-8 rounded-full flex items-center justify-center font-black text-[9px] xs:text-[10px] sm:text-[11px] md:text-sm shrink-0 bg-transparent border-2 ${player.id === currentPlayer.id ? 'border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.6)] text-cyan-100' : `${color.border} ${color.glow} text-white`}`}>{player.id === currentPlayer.id ? 'YOU' : avatar}</div>
                       <div className="min-w-0">
                         <div className="font-bold text-white text-[10px] xs:text-[11px] sm:text-xs md:text-sm leading-tight truncate max-w-[60px] xs:max-w-[70px] sm:max-w-[90px] md:max-w-[120px]">{player.player_name}</div>
                         {player.id === currentPlayer.id && <span className="text-[8px] xs:text-[9px] sm:text-[10px] text-cyan-100 font-semibold bg-cyan-400/25 px-1 py-0.5 rounded-full">YOU</span>}

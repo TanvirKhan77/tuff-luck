@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { Copy, Check, Crown, Users } from 'lucide-react';
 import { Player } from '@/src/lib/supabase';
+import { getPlayerColor, getPlayerAvatar } from '@/src/lib/playerConfig';
 
 interface WaitingRoomProps {
   roomCode: string;
@@ -64,8 +65,8 @@ export default function WaitingRoom({ roomCode, players, isHost, onStartGame, cu
                 }`}
               >
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 bg-gradient-to-br from-cyan-400 to-cyan-600 rounded-full flex items-center justify-center font-black text-slate-950">
-                    {index + 1}
+                  <div className={`w-10 h-10 rounded-full flex items-center justify-center text-lg bg-transparent border-2 ${getPlayerColor(index).border} ${getPlayerColor(index).glow}`}>
+                    {getPlayerAvatar(index)}
                   </div>
                   <span className="font-bold text-white">{player.player_name}</span>
                   {player.id === currentPlayerId && (

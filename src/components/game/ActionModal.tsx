@@ -46,7 +46,7 @@ export default function ActionModal({
         <div className="relative z-10">
           <div className="rounded-xl border border-cyan-300/35 bg-slate-900/80 p-3 mb-3 shadow-[0_0_20px_rgba(34,211,238,0.15)]">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-300 to-fuchsia-300 text-slate-900 font-black flex items-center justify-center text-lg">{getCardIcon(claimedCard)}</div>
+              <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-300 to-fuchsia-300 text-slate-900 font-black flex items-center justify-center text-lg shrink-0">{getCardIcon(claimedCard)}</div>
               <div className="min-w-0">
                 <p className="text-cyan-100 text-[10px] font-black uppercase tracking-[0.14em]">Claim Card</p>
                 <p className="text-white text-sm font-bold truncate">{cardInfo?.name} ({claimedCard})</p>
@@ -55,7 +55,7 @@ export default function ActionModal({
             </div>
           </div>
 
-          <div className="text-left mb-2 space-y-1">
+          <div className="text-left mb-2 space-y-1 break-words">
             <p className="text-slate-200 text-[11px] md:text-xs leading-relaxed">{cardRule?.summary}</p>
             <p className="text-slate-300 text-[11px] md:text-xs leading-relaxed">Single: {cardRule?.singleAction}</p>
             <p className="text-slate-400 text-[11px] md:text-xs leading-relaxed">Double: {cardRule?.doubleAction}</p>
@@ -231,13 +231,13 @@ function InsuranceContent({ claimCount, currentPlayer, onAction }: any) {
   return (
     <div className="space-y-2">
       <div className="min-w-0">
-        <label className="block text-sm font-semibold text-slate-300 mb-2">{CARD_RULES['4'].name} Insurance (Fixed)</label>
-        <div className="text-xs text-slate-400 mt-1">You can secure ${claimCount === 2 ? FIXED_AMOUNT * 2 : FIXED_AMOUNT}. Available unsecured: ${Math.max(0, getAvailableMoney(currentPlayer))}</div>
+        <label className="block text-sm font-semibold text-slate-300 mb-2 break-words">{CARD_RULES['4'].name} Insurance (Fixed)</label>
+        <div className="text-xs text-slate-400 mt-1 break-words">You can secure ${claimCount === 2 ? FIXED_AMOUNT * 2 : FIXED_AMOUNT}. Available unsecured: ${Math.max(0, getAvailableMoney(currentPlayer))}</div>
       </div>
       {getAvailableMoney(currentPlayer) >= (claimCount === 2 ? FIXED_AMOUNT * 2 : FIXED_AMOUNT) ? (
         <button onClick={() => onAction('insurance')} className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/35 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]">{claimCount === 2 ? 'Insure $200' : CARD_RULES['4'].ui.actionLabel}</button>
       ) : (
-        <div className="text-red-400 text-sm text-center">You need at least ${claimCount === 2 ? 200 : 100} unsecured money to use Merchantstein.</div>
+        <div className="text-red-400 text-sm text-center break-words">You need at least ${claimCount === 2 ? 200 : 100} unsecured money to use Merchantstein.</div>
       )}
     </div>
   );

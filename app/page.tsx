@@ -792,7 +792,7 @@ export default function Home() {
           const nextFinancialState = moveMoneyToInsurance(latestInsurerState, insuranceAmount);
           await persistFinancialState(action.playerId, nextFinancialState);
           newActions = [...existingActions, { ...action, claimedCard: action.claimedCard || '4', amount: nextFinancialState.amount, ts: Date.now() }];
-        } else { newActions = [...existingActions, action]; }
+        }
         break;
       }
       case 'bribe': {
@@ -1351,7 +1351,10 @@ export default function Home() {
         if (!insuranceResolved) return false;
         if ((action.type === 'call_bluff' && action.context === 'insurance') || action.type === 'ignore_insurance') return !wasInsuranceResolvedBefore;
       }
-      if (responseActionTypes.has(action.type)) return false;
+      if (responseActionTypes.has(action.type)) {
+        if (action.playerId === currentTurnPlayerId) return true;
+        return false;
+      }
       return action.playerId === currentTurnPlayerId;
     };
 
@@ -1472,7 +1475,7 @@ export default function Home() {
           (a.type === 'call_bluff' && a.playerId === currentPlayer?.id && (a.context === 'tax' || a.context === 'block_tax'))
       )
     : false;
-  const showTaxResponse = lastTaxAction && !latestTaxCancelled && lastTaxAction.playerId !== currentPlayer?.id && !hasRespondedToLastTax && currentPhase !== 'duel';
+  const showTaxResponse = lastTaxAction && !latestTaxCancelled && lastTaxAction.playerId !== currentPlayer?.id && !hasRespondedToLastTax && currentPhase !== 'duel' && (lastTaxAction.charges?.[currentPlayer?.id || ''] || 0) > 0;
 
   const findOtherBluffCall = (claimAction: any, afterClaim: any[]) => {
     if (!currentPlayer) return null;
@@ -1560,7 +1563,8 @@ export default function Home() {
       const afterBlock = idx !== -1 ? phaseActions.slice(idx + 1) : [];
       return a.taxerId === currentPlayer?.id && !afterBlock.some(
         (r: any) => (r.type === 'call_bluff' && r.context === 'block_tax' && r.targetPlayerId === a.playerId) ||
-          (r.type === 'ignore_block' && r.context === 'block_tax' && r.targetPlayerId === a.playerId)
+          (r.type === 'ignore_block' && r.context === 'block_tax' && r.targetPlayerId === a.playerId) ||
+          r.type === 'ignore_blocks'
       );
     }
     if (a.type === 'steal') {
@@ -2225,6 +2229,7 @@ export default function Home() {
                 resolvedPairKeys={resolvedPairKeys}
                 room={gameRoom}
                 latestDuelResult={latestDuelResult}
+                phaseActions={phaseActions}
               />
               <InsurancePanel players={players} insuredTotal={insuredTotal} />
               <BettingPanel
@@ -2295,6 +2300,7 @@ export default function Home() {
               resolvedPairKeys={resolvedPairKeys}
               room={gameRoom}
               latestDuelResult={latestDuelResult}
+              phaseActions={phaseActions}
             />
           </div>
 
@@ -2325,6 +2331,7 @@ export default function Home() {
             lastTaxIndex={lastTaxIndex}
             currentPhase={currentPhase}
             hasRespondedToLastTax={hasRespondedToLastTax}
+            timerDuration={callBluffContextAction ? (['insurance', 'invest'].includes(callBluffContextAction.type) ? 5 : 30) : 0}
             onAction={handleGameAction}
             onShowBluffModal={() => { setPendingAction(callBluffContextAction); setShowBluffModal(true); }}
           />

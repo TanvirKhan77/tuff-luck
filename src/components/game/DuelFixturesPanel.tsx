@@ -1,8 +1,9 @@
 'use client';
 
-import { Trophy } from 'lucide-react';
+import { Trophy, Swords } from 'lucide-react';
 import type { Player, GameRoom } from '@/src/lib/supabase';
 import { getPairKey } from '@/src/lib/gameLogic';
+import { getPlayerColor, getPlayerAvatar } from '@/src/lib/playerConfig';
 
 interface FixtureRound {
   roundIndex: number;
@@ -17,9 +18,16 @@ interface Props {
   resolvedPairKeys: Set<string>;
   room: GameRoom;
   latestDuelResult: any;
+  phaseActions?: any[];
 }
 
-export default function DuelFixturesPanel({ fixtureRounds, currentDuelRoundIndex, playerById, resolvedPairKeys, room, latestDuelResult }: Props) {
+export default function DuelFixturesPanel({ fixtureRounds, currentDuelRoundIndex, playerById, resolvedPairKeys, room, latestDuelResult, phaseActions }: Props) {
+  function findDuelResult(pair: string[]) {
+    if (!phaseActions) return null;
+    const pairKey = getPairKey(pair);
+    return phaseActions.find((a: any) => a.type === 'duel_result' && getPairKey(a.pair || []) === pairKey) || null;
+  }
+
   return (
     <div className="bg-slate-900/60 backdrop-blur-xl border border-cyan-300/20 rounded-xl overflow-hidden">
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-cyan-300/10">
@@ -52,14 +60,46 @@ export default function DuelFixturesPanel({ fixtureRounds, currentDuelRoundIndex
                   const pairKey = getPairKey(pair);
                   const isResolved = resolvedPairKeys.has(pairKey);
                   const isLivePair = isCurrentRound && (room.current_phase?.duel_pairs || []).some((p: string[]) => getPairKey(p) === pairKey);
+                  const duelResult = findDuelResult(pair);
+                  const isDraw = duelResult?.winnerName === 'DRAW';
+                  const winnerPlayer = isDraw ? null : duelResult?.winnerId ? playerById.get(duelResult.winnerId) : null;
+                  const winnerIdx = winnerPlayer ? [...playerById.values()].findIndex(p => p.id === winnerPlayer.id) : -1;
+                  const winnerColor = winnerIdx >= 0 ? getPlayerColor(winnerIdx) : null;
                   return (
                     <div key={`fixture-${roundIndex}-${pairIndex}`} className={`rounded-lg border px-2 py-1 ${isResolved ? 'border-emerald-300/30 bg-emerald-500/8' : isLivePair ? 'border-fuchsia-300/35 bg-fuchsia-500/8' : 'border-slate-700/50 bg-slate-900/50'}`}>
                       <div className="flex items-center justify-between gap-1">
                         <div className="text-white font-semibold text-[10px] truncate min-w-0">
                           {left?.player_name || '?'} <span className="text-slate-500">vs</span> {right?.player_name || '?'}
                         </div>
-                        <span className={`shrink-0 text-[8px] font-black uppercase tracking-[0.14em] px-1.5 py-0.5 rounded-full ${isResolved ? 'text-emerald-100 bg-emerald-500/20' : isLivePair ? 'text-fuchsia-100 bg-fuchsia-500/20' : 'text-slate-300 bg-slate-800'}`}>{isResolved ? 'OK' : isLivePair ? 'Live' : '--'}</span>
+                        {isResolved && winnerColor ? (
+                          <span className={`shrink-0 inline-flex items-center gap-1 text-[8px] font-black uppercase tracking-[0.14em] px-1.5 py-0.5 rounded-full ${winnerColor.bg} ${winnerColor.text} border ${winnerColor.border}`}>
+                            <Trophy className="w-2.5 h-2.5" />
+                            {duelResult?.winnerName || 'OK'}
+                          </span>
+                        ) : isResolved && isDraw ? (
+                          <span className="shrink-0 inline-flex items-center gap-1 text-[8px] font-black uppercase tracking-[0.14em] px-1.5 py-0.5 rounded-full text-amber-100 bg-amber-500/20 border border-amber-300/35">
+                            <Swords className="w-2.5 h-2.5" />
+                            DRAW
+                          </span>
+                        ) : (
+                          <span className={`shrink-0 text-[8px] font-black uppercase tracking-[0.14em] px-1.5 py-0.5 rounded-full ${isLivePair ? 'text-fuchsia-100 bg-fuchsia-500/20' : 'text-slate-300 bg-slate-800'}`}>{isLivePair ? 'Live' : '--'}</span>
+                        )}
                       </div>
+                      {isResolved && !isDraw && winnerPlayer && (
+                        <div className="flex items-center gap-1 mt-0.5 text-[9px] text-emerald-200">
+                          <Trophy className="w-2.5 h-2.5 text-emerald-300" />
+                          <span>{winnerPlayer.player_name} wins</span>
+                          {duelResult?.winnerGained != null && <span className="text-emerald-300">+${duelResult.winnerGained}</span>}
+                          {duelResult?.winnerCard && <span className="text-slate-300">({duelResult.winnerCard})</span>}
+                        </div>
+                      )}
+                      {isResolved && isDraw && (
+                        <div className="flex items-center gap-1 mt-0.5 text-[9px] text-amber-200">
+                          <Swords className="w-2.5 h-2.5 text-amber-300" />
+                          <span>Tie</span>
+                          {duelResult?.winnerCard && <span className="text-slate-300">({duelResult.winnerCard})</span>}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

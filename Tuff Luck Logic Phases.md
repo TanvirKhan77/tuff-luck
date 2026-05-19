@@ -185,6 +185,7 @@ Changes:
 - allow the action system to distinguish single vs double claim
 - add UI for choosing one target vs two targets where needed
 - validate that doubles are only available when the player uses both cards on the same claim
+- apply bluff consequences to double card actions
 
 Acceptance criteria:
 

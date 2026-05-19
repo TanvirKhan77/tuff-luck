@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, GameRoom, Player, CardType, CARDS } from '@/src/lib/supabase';
 import {
   CARD_RULES,
@@ -42,6 +42,8 @@ import { useSoundEffects } from '@/src/hooks/useSoundEffects';
 import { ChevronLeft, ChevronRight, Trophy, Shield, TrendingUp } from 'lucide-react';
 
 type AppState = 'lobby' | 'waiting' | 'playing';
+type ActivityTone = 'cyan' | 'rose' | 'emerald' | 'amber' | 'fuchsia';
+type ActivityCue = { id: string; title: string; message: string; tone: ActivityTone };
 
 const EMPTY_ACTIONS: any[] = [];
 const FIXED_INSURANCE_AMOUNT = 100;
@@ -120,6 +122,10 @@ export default function Home() {
   const [viewportWidth, setViewportWidth] = useState(1280);
   const [leftSidebarOpen, setLeftSidebarOpen] = useState(true);
   const [rightSidebarOpen, setRightSidebarOpen] = useState(true);
+  const [activityCues, setActivityCues] = useState<ActivityCue[]>([]);
+  const lastObservedActionKeyRef = useRef<string>('');
+  const lastObservedActionCountRef = useRef(0);
+  const hasObservedActionStreamRef = useRef(false);
 
   const sfx = useSoundEffects();
 
@@ -420,6 +426,7 @@ export default function Home() {
     let newActions = [...existingActions];
     let modifiedPhaseForUpdate: any = null;
     let shouldPersistActionLog = true;
+    let duelPhaseWasPersisted = false;
 
     const getRelevantTaxAction = (actions: any[], taxerId?: string) =>
       [...actions].reverse().find((entry: any) =>
@@ -609,6 +616,26 @@ export default function Home() {
       entry.ts ?? ''
     ].join('|');
 
+    const getActionMergeKey = (entry: any) => {
+      const roundIndex = entry.roundIndex ?? entry.round_index ?? freshPhase?.duel_round_index ?? '';
+      if (entry.type === 'duel_card') return ['duel_card', roundIndex, entry.playerId ?? ''].join('|');
+      if (entry.type === 'duel_result') return ['duel_result', roundIndex, getPairKey(entry.pair || [])].join('|');
+      if (entry.type === 'duel_start') return ['duel_start', roundIndex].join('|');
+      return getComparableActionKey(entry);
+    };
+
+    const mergeActionLists = (baseActions: any[], appendedActions: any[]) => {
+      const seenActionKeys = new Set(baseActions.map((entry: any) => getActionMergeKey(entry)));
+      const mergedActions = [...baseActions];
+      appendedActions.forEach((entry: any) => {
+        const actionKey = getActionMergeKey(entry);
+        if (seenActionKeys.has(actionKey)) return;
+        seenActionKeys.add(actionKey);
+        mergedActions.push(entry);
+      });
+      return mergedActions;
+    };
+
     const rebaseActionsOnLatestPhase = async () => {
       const appendedActions = newActions.slice(existingActions.length);
       if (appendedActions.length === 0) return true;
@@ -625,11 +652,11 @@ export default function Home() {
       if (latestStatus !== freshStatus || (latestPhase?.currentPlayerIndex ?? 0) !== (freshPhase?.currentPlayerIndex ?? 0)) {
         return false;
       }
-      if (latestActions.length <= existingActions.length) return true;
+      const existingActionKeys = new Set(existingActions.map((entry: any) => getActionMergeKey(entry)));
+      const latestHasActionsOutsideSnapshot = latestActions.some((entry: any) => !existingActionKeys.has(getActionMergeKey(entry)));
+      if (latestActions.length <= existingActions.length && !latestHasActionsOutsideSnapshot) return true;
 
-      const latestActionKeys = new Set(latestActions.map((entry: any) => getComparableActionKey(entry)));
-      const missingAppendedActions = appendedActions.filter((entry: any) => !latestActionKeys.has(getComparableActionKey(entry)));
-      newActions = [...latestActions, ...missingAppendedActions];
+      newActions = mergeActionLists(latestActions, appendedActions);
       modifiedPhaseForUpdate = { ...latestPhase, actions: newActions };
       return true;
     };
@@ -759,9 +786,11 @@ export default function Home() {
       }
       case 'insurance': {
         const insuranceAmount = action.claimCount === 2 ? 200 : 100;
-        if (getAvailableMoney(currentPlayer) >= insuranceAmount) {
-          const nextFinancialState = moveMoneyToInsurance(currentPlayer, insuranceAmount);
-          await persistFinancialState(currentPlayer.id, nextFinancialState);
+        const insurer = players.find((player) => player.id === action.playerId) || currentPlayer;
+        const latestInsurerState = await getLatestFinancialState(action.playerId, insurer);
+        if (latestInsurerState && getAvailableMoney(latestInsurerState as Player) >= insuranceAmount) {
+          const nextFinancialState = moveMoneyToInsurance(latestInsurerState, insuranceAmount);
+          await persistFinancialState(action.playerId, nextFinancialState);
           newActions = [...existingActions, { ...action, claimedCard: action.claimedCard || '4', amount: nextFinancialState.amount, ts: Date.now() }];
         } else { newActions = [...existingActions, action]; }
         break;
@@ -1090,6 +1119,22 @@ export default function Home() {
           const result = determineDuelWinner([a1, a2]);
           const p1 = players.find(p => p.id === myPair[0])!;
           const p2 = players.find(p => p.id === myPair[1])!;
+          const currentPairKey = getPairKey(myPair);
+          const { data: latestRoomBeforeDuelSettlement } = await supabase
+            .from('game_rooms').select('status, current_phase').eq('id', gameRoom.id).maybeSingle();
+          const latestStatusBeforeDuelSettlement = latestRoomBeforeDuelSettlement?.status || freshStatus;
+          const latestPhaseBeforeDuelSettlement = latestRoomBeforeDuelSettlement?.current_phase || freshPhase;
+          const latestRoundBeforeDuelSettlement = latestPhaseBeforeDuelSettlement?.duel_round_index ?? 0;
+          if (latestStatusBeforeDuelSettlement !== 'duel' || latestRoundBeforeDuelSettlement !== (freshPhase.duel_round_index ?? 0)) {
+            duelPhaseWasPersisted = true;
+            break;
+          }
+          const pairAlreadyResolved = (latestPhaseBeforeDuelSettlement.pairs_resolved || [])
+            .some((pair: string[]) => getPairKey(pair) === currentPairKey);
+          if (pairAlreadyResolved) {
+            duelPhaseWasPersisted = true;
+            break;
+          }
           const replaceRevealedCard = async (player: Player, revealedCard: string) => {
             if (!player.cards?.length) return;
             const replacement = generateFreshCards(1)[0];
@@ -1165,13 +1210,29 @@ export default function Home() {
             newActions = [...newActions, { type: 'duel_result', pair: myPair, roundIndex: freshPhase.duel_round_index ?? 0, winnerId: null, loserId: null, winnerName: 'DRAW', loserName: 'DRAW', winnerCard: a1.card, loserCard: a2.card, winnerGained: settlementSummary.winnerGained, investmentBonus: settlementSummary.investmentBonus, loserLostInvestment: settlementSummary.loserLostInvestment }];
           }
           const resolved = [...(freshPhase.pairs_resolved || [])];
-          const currentPairKey = getPairKey(myPair);
           const already = resolved.find((pair: string[]) => getPairKey(pair) === currentPairKey);
           if (!already) resolved.push(myPair);
-          await supabase.from('game_rooms').update({ current_phase: { ...freshPhase, actions: newActions, pairs_resolved: resolved } }).eq('id', gameRoom.id);
-          const resolvedPairKeys = new Set(resolved.map((pair: string[]) => getPairKey(pair)));
+          const { data: latestRoomForDuelResolution } = await supabase
+            .from('game_rooms').select('status, current_phase').eq('id', gameRoom.id).maybeSingle();
+          const latestStatusForDuelResolution = latestRoomForDuelResolution?.status || freshStatus;
+          const latestPhaseForDuelResolution = latestRoomForDuelResolution?.current_phase || latestPhaseBeforeDuelSettlement;
+          const latestRoundForDuelResolution = latestPhaseForDuelResolution?.duel_round_index ?? 0;
+          if (latestStatusForDuelResolution !== 'duel' || latestRoundForDuelResolution !== (freshPhase.duel_round_index ?? 0)) {
+            duelPhaseWasPersisted = true;
+            break;
+          }
+          const mergedActions = mergeActionLists(latestPhaseForDuelResolution.actions || [], newActions);
+          const mergedResolved = [...(latestPhaseForDuelResolution.pairs_resolved || [])];
+          resolved.forEach((pair: string[]) => {
+            if (!mergedResolved.some((resolvedPair: string[]) => getPairKey(resolvedPair) === getPairKey(pair))) {
+              mergedResolved.push(pair);
+            }
+          });
+          await supabase.from('game_rooms').update({ current_phase: { ...latestPhaseForDuelResolution, actions: mergedActions, pairs_resolved: mergedResolved } }).eq('id', gameRoom.id);
+          duelPhaseWasPersisted = true;
+          const resolvedPairKeys = new Set(mergedResolved.map((pair: string[]) => getPairKey(pair)));
           const allResolved = duelPairs.every((pair: string[]) => resolvedPairKeys.has(getPairKey(pair)));
-          if (allResolved) { const roundIndex = freshPhase.duel_round_index || 0; await advanceAfterDuelRound(freshPhase, newActions, roundIndex); }
+          if (allResolved) { const roundIndex = freshPhase.duel_round_index || 0; await advanceAfterDuelRound({ ...latestPhaseForDuelResolution, actions: mergedActions, pairs_resolved: mergedResolved }, mergedActions, roundIndex); }
         }
         break;
       }
@@ -1186,7 +1247,19 @@ export default function Home() {
       }
     }
 
-    if (action.type === 'duel_card') return;
+    if (action.type === 'duel_card') {
+      if (!duelPhaseWasPersisted) {
+        const canContinueDuelUpdate = await rebaseActionsOnLatestPhase();
+        if (!canContinueDuelUpdate) return;
+        if (newActions !== existingActions) {
+          const phaseForDuelUpdate = modifiedPhaseForUpdate || freshPhase;
+          await supabase.from('game_rooms').update({
+            current_phase: { ...phaseForDuelUpdate, actions: newActions }
+          }).eq('id', gameRoom.id);
+        }
+      }
+      return;
+    }
 
     const canContinuePhaseUpdate = await rebaseActionsOnLatestPhase();
     if (!canContinuePhaseUpdate) return;
@@ -1582,6 +1655,25 @@ export default function Home() {
     return () => clearTimeout(timer);
   }, [callBluffContextAction, phaseActions, currentPlayer?.id]);
 
+  // The actor also closes unchallenged insurance so a turn cannot stall when no opponent tab responds.
+  useEffect(() => {
+    if (!currentPhase.startsWith('transaction') || !currentPlayer?.id) return;
+    const ownInsuranceAction = [...phaseActions].reverse().find((action: any) => action.type === 'insurance' && action.playerId === currentPlayer.id);
+    if (!ownInsuranceAction) return;
+    const actionIndex = phaseActions.findIndex((entry: any) => entry === ownInsuranceAction);
+    const afterAction = actionIndex !== -1 ? phaseActions.slice(actionIndex + 1) : [];
+    const resolved = afterAction.some(
+      (action: any) =>
+        (action.type === 'call_bluff' && action.context === 'insurance' && action.targetPlayerId === currentPlayer.id && typeof action.wasCorrect !== 'undefined') ||
+        action.type === 'ignore_insurance'
+    );
+    if (resolved) return;
+    const timer = setTimeout(() => {
+      handleGameAction({ type: 'ignore_insurance', playerId: currentPlayer.id });
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [currentPhase, phaseActions, currentPlayer?.id]);
+
   // Auto-resolve invest bluff
   useEffect(() => {
     if (!callBluffContextAction || callBluffContextAction.type !== 'invest') return;
@@ -1700,21 +1792,124 @@ export default function Home() {
   }, [duelResultDialog]);
 
   useEffect(() => {
+    if (phaseActions.length === 0) {
+      lastObservedActionKeyRef.current = '';
+      lastObservedActionCountRef.current = 0;
+      hasObservedActionStreamRef.current = false;
+      return;
+    }
+
     const lastAction = phaseActions[phaseActions.length - 1];
-    if (!lastAction) return;
-    const ACTION_SOUNDS: Record<string, () => void> = {
+    const actionKey = `${phaseActions.length - 1}:${lastAction.type}:${lastAction.playerId ?? ''}:${lastAction.targetPlayerId ?? ''}:${lastAction.targetId ?? ''}:${(lastAction.targetIds || []).join('|')}:${lastAction.context ?? ''}:${String(lastAction.wasCorrect ?? '')}:${lastAction.ts ?? lastAction.timestamp ?? ''}`;
+    if (actionKey === lastObservedActionKeyRef.current) return;
+    lastObservedActionKeyRef.current = actionKey;
+
+    if (!hasObservedActionStreamRef.current) {
+      hasObservedActionStreamRef.current = true;
+      lastObservedActionCountRef.current = phaseActions.length;
+      return;
+    }
+
+    const previousCount = lastObservedActionCountRef.current > phaseActions.length ? 0 : lastObservedActionCountRef.current;
+    const newActivityActions = phaseActions.slice(previousCount);
+    lastObservedActionCountRef.current = phaseActions.length;
+
+    const toneByType: Record<string, ActivityTone> = {
+      tax: 'amber',
+      pay_tax: 'emerald',
+      block_tax: 'cyan',
+      tax_collected: 'emerald',
+      insurance: 'cyan',
+      bribe: 'amber',
+      lawsuit: 'rose',
+      steal: 'rose',
+      steal_confirm: 'rose',
+      accept_steal: 'emerald',
+      invest: 'emerald',
+      call_bluff: 'rose',
+      ignore_block: 'cyan',
+      ignore_blocks: 'cyan',
+      ignore_invest: 'cyan',
+      ignore_insurance: 'cyan',
+      ignore_lawsuit: 'cyan',
+      chicken_out: 'amber',
+      duel_start: 'fuchsia',
+      duel_card: 'fuchsia',
+      duel_result: 'fuchsia',
+      game_finished: 'emerald',
+    };
+    const soundByType: Record<string, () => void> = {
       tax: sfx.playCardPlay,
-      insurance: sfx.playCardPlay,
-      bribe: sfx.playCardPlay,
+      pay_tax: sfx.playMoneyChange,
+      block_tax: sfx.playNotification,
+      tax_collected: sfx.playMoneyChange,
+      insurance: sfx.playMoneyChange,
+      bribe: sfx.playMoneyChange,
       lawsuit: sfx.playCardPlay,
       steal: sfx.playCardPlay,
-      invest: sfx.playCardPlay,
-      chicken_out: sfx.playCardPlay,
+      steal_confirm: sfx.playNotification,
+      accept_steal: sfx.playNotification,
+      invest: sfx.playMoneyChange,
+      call_bluff: sfx.playBluffCall,
+      ignore_block: sfx.playNotification,
+      ignore_blocks: sfx.playNotification,
+      ignore_invest: sfx.playNotification,
+      ignore_insurance: sfx.playNotification,
+      ignore_lawsuit: sfx.playNotification,
+      chicken_out: sfx.playMoneyChange,
       duel_start: sfx.playDuelStart,
+      duel_card: sfx.playNotification,
+      duel_result: sfx.playNotification,
+      game_finished: sfx.playGameOver,
     };
-    const soundFn = ACTION_SOUNDS[lastAction.type];
-    if (soundFn) soundFn();
-  }, [phaseActions]);
+    const titleByType: Record<string, string> = {
+      tax: 'Tax claim',
+      pay_tax: 'Tax paid',
+      block_tax: 'Tax blocked',
+      tax_collected: 'Tax collected',
+      insurance: 'Insurance secured',
+      bribe: 'Bribe played',
+      lawsuit: 'Lawsuit filed',
+      steal: 'Steal attempted',
+      steal_confirm: 'Cards chosen',
+      accept_steal: 'Steal accepted',
+      invest: 'Bet placed',
+      call_bluff: 'Bluff called',
+      ignore_block: 'Block ignored',
+      ignore_blocks: 'Blocks ignored',
+      ignore_invest: 'Investment allowed',
+      ignore_insurance: 'Insurance allowed',
+      ignore_lawsuit: 'Lawsuit accepted',
+      chicken_out: 'Passed',
+      duel_start: 'Duel started',
+      duel_card: 'Duel card played',
+      duel_result: 'Duel result',
+      game_finished: 'Game finished',
+    };
+
+    const cues: ActivityCue[] = [];
+    newActivityActions.forEach((activityAction: any, index: number) => {
+      const isOwnAction = !!activityAction.playerId && activityAction.playerId === currentPlayer?.id;
+      if (isOwnAction || activityAction.type === 'call_bluff_lock') return;
+      const actorName = activityAction.playerId
+        ? players.find((player) => player.id === activityAction.playerId)?.player_name || 'Another player'
+        : 'Game';
+      soundByType[activityAction.type]?.();
+      const cueId = `${Date.now()}-${previousCount + index}:${activityAction.type}:${activityAction.playerId ?? ''}:${activityAction.ts ?? activityAction.timestamp ?? ''}`;
+      cues.push({
+        id: cueId,
+        title: titleByType[activityAction.type] || 'Activity',
+        message: `${actorName} ${getActionSummary(activityAction)}`,
+        tone: toneByType[activityAction.type] || 'cyan'
+      });
+      window.setTimeout(() => {
+        setActivityCues((current) => current.filter((item) => item.id !== cueId));
+      }, 4200);
+    });
+    if (cues.length > 0) {
+      setActivityCues((current) => [...cues.reverse(), ...current].slice(0, 3));
+    }
+  }, [phaseActions, currentPlayer?.id, players]);
 
   // Auto-process steal card selection after last action changes
   useEffect(() => {
@@ -2041,6 +2236,36 @@ export default function Home() {
               />
             </div>
           </aside>
+        )}
+
+        {activityCues.length > 0 && (
+          <div className={`pointer-events-none fixed top-[74px] left-1/2 -translate-x-1/2 z-[45] w-[min(92vw,420px)] space-y-2 ${leftSidebarOpen ? 'xl:ml-40' : ''} ${rightSidebarOpen ? 'xl:-mr-40' : ''}`}>
+            {activityCues.map((cue) => {
+              const toneClass =
+                cue.tone === 'rose' ? 'border-rose-300/45 bg-rose-500/15 shadow-[0_0_28px_rgba(244,63,94,0.22)]' :
+                cue.tone === 'emerald' ? 'border-emerald-300/45 bg-emerald-500/15 shadow-[0_0_28px_rgba(16,185,129,0.2)]' :
+                cue.tone === 'amber' ? 'border-amber-300/45 bg-amber-500/15 shadow-[0_0_28px_rgba(245,158,11,0.2)]' :
+                cue.tone === 'fuchsia' ? 'border-fuchsia-300/45 bg-fuchsia-500/15 shadow-[0_0_28px_rgba(217,70,239,0.2)]' :
+                'border-cyan-300/45 bg-cyan-500/15 shadow-[0_0_28px_rgba(34,211,238,0.2)]';
+              const dotClass =
+                cue.tone === 'rose' ? 'bg-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.8)]' :
+                cue.tone === 'emerald' ? 'bg-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.8)]' :
+                cue.tone === 'amber' ? 'bg-amber-300 shadow-[0_0_10px_rgba(245,158,11,0.8)]' :
+                cue.tone === 'fuchsia' ? 'bg-fuchsia-300 shadow-[0_0_10px_rgba(217,70,239,0.8)]' :
+                'bg-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.8)]';
+              return (
+                <div key={cue.id} className={`rounded-xl border ${toneClass} backdrop-blur-xl px-3 py-2`}>
+                  <div className="flex items-start gap-2">
+                    <div className={`mt-1 h-2 w-2 rounded-full ${dotClass} animate-pulse shrink-0`} />
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-black uppercase tracking-[0.14em] text-white/85">{cue.title}</p>
+                      <p className="text-xs sm:text-sm font-semibold leading-snug text-slate-100 truncate">{cue.message}</p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
 
         {/* Main Content */}

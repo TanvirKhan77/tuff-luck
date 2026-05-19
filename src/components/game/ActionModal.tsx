@@ -71,7 +71,7 @@ export default function ActionModal({
 
           <div className="space-y-2">
             {claimedCard === 'K' && (
-              <button onClick={() => onAction('tax')} className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/40 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]">{claimCount === 2 ? 'Charge Double Tax $150' : CARD_RULES.K.ui.actionLabel}</button>
+              <button onClick={() => onAction('tax')} className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/40 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]">{claimCount === 2 ? 'Charge Double Tax $50/Player' : CARD_RULES.K.ui.actionLabel}</button>
             )}
 
             {claimedCard === 'Q' && <BribeContent claimCount={claimCount} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} players={players} onToggleTarget={onToggleTarget} onAction={onAction} room={room} />}
@@ -180,7 +180,7 @@ function InvestContent({ claimCount, upcomingDuelists, selectedTargetIds, maxBet
           <input type="number" min={1} max={Math.max(maxBetAmount, 1)} step={1} value={secondaryInvestAmount} onChange={(e) => onSecondaryInvestAmountChange(Number(e.target.value))} className="w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-white outline-none focus:border-cyan-300" />
         </div>
       )}
-      {selectedTargetIds.length === claimCount && investAmount > 0 && investAmount <= maxBetAmount && (claimCount === 1 || secondaryInvestAmount > 0) && (claimCount === 1 || investAmount + secondaryInvestAmount <= maxBetAmount) && (
+      {(selectedTargetIds.length >= 1 && selectedTargetIds.length <= claimCount) && investAmount > 0 && investAmount <= maxBetAmount && (claimCount === 1 || secondaryInvestAmount > 0) && (claimCount === 1 || investAmount + secondaryInvestAmount <= maxBetAmount) && (
         <button onClick={() => onAction('invest')} className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/35 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]">{claimCount === 2 ? `Place $${investAmount} + $${secondaryInvestAmount} Bets` : `Place $${investAmount} Bet`}</button>
       )}
       {(investAmount <= 0 || investAmount > maxBetAmount || (claimCount === 2 && (secondaryInvestAmount <= 0 || investAmount + secondaryInvestAmount > maxBetAmount))) && <p className="text-red-400 text-sm text-center">Enter a valid bet between $1 and ${maxBetAmount}.</p>}

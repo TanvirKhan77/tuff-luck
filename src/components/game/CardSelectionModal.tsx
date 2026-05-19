@@ -114,6 +114,7 @@ export function BluffConfirmModal({ show, pendingAction, callBluffContextAction,
   if (!show) return null;
   const targetAction = callBluffContextAction || pendingAction;
   const targetName = targetAction ? players?.find(p => p.id === targetAction.playerId)?.player_name : 'Unknown';
+  const isDoubleBluff = (targetAction?.claimCount === 2 || targetAction?.claimedCount === 2);
   return (
     <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-3" onClick={onCancel}>
       <div className="bg-gradient-to-br from-slate-900/95 via-slate-900 to-slate-950 rounded-2xl p-4 md:p-5 max-w-sm w-full border border-cyan-300/35 shadow-[0_20px_55px_rgba(0,0,0,0.65)] relative overflow-hidden" onClick={(e) => e.stopPropagation()}>
@@ -123,13 +124,13 @@ export function BluffConfirmModal({ show, pendingAction, callBluffContextAction,
             <div className="w-8 h-8 bg-cyan-400/30 border border-cyan-300/50 rounded-xl flex items-center justify-center shadow-lg"><AlertTriangle className="w-5 h-5 text-white" /></div>
             CALL BLUFF?
           </h3>
-          <p className="text-slate-300 text-sm mb-3">Are you sure you want to call {targetName}'s bluff?</p>
+          <p className="text-slate-300 text-sm mb-3">Are you sure you want to call {targetName}'s bluff on {isDoubleBluff ? '2 cards' : '1 card'}?</p>
           <div className="bg-gradient-to-r from-red-500/20 to-pink-500/20 border-2 border-red-500/50 rounded-xl p-3 mb-4 shadow-lg">
             <div className="flex items-center gap-3 mb-2">
               <div className="w-6 h-6 bg-red-500 rounded-lg flex items-center justify-center"><span className="text-white font-black text-xs">!</span></div>
               <p className="text-rose-300 text-base font-black uppercase tracking-[0.08em]">WARNING:</p>
             </div>
-            <p className="text-slate-300 text-sm">If you're wrong, insured funds are unsecured first, then you pay $100. If you still can't pay, you must lose a card.</p>
+            <p className="text-slate-300 text-sm">{isDoubleBluff ? "If you're wrong, insured funds are unsecured first, then you pay $100. If you still can't pay, you must lose a card. If they had 1 copy, they pay $100. If they had 0 copies, they pay $200." : "If you're wrong, insured funds are unsecured first, then you pay $100. If you still can't pay, you must lose a card."}</p>
           </div>
           <div className="space-y-2.5">
             <button onClick={onCallBluff} className="w-full py-2.5 bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white font-black rounded-lg border border-red-300/40 transition-all shadow-[0_8px_24px_rgba(239,68,68,0.35)]">YES, CALL BLUFF</button>

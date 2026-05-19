@@ -104,7 +104,7 @@ export default function BluffBanner({
                 <p className="text-red-400 font-black text-base md:text-xl mb-2">
                   {callBluffContextAction.type === 'steal'
                     ? <>{renderPlayer(callBluffContextAction.playerId)} ({CARD_RULES['7'].name}) seized your hand!</>
-                    : <>{renderPlayer(callBluffContextAction.playerId)} claims to have {CARDS[callBluffContextAction.claimedCard as CardType]?.name ?? callBluffContextAction.claimedCard ?? 'a card'}</>
+                    : <>{renderPlayer(callBluffContextAction.playerId)} claims to have {(callBluffContextAction.claimCount || 1) > 1 ? `2x ${CARDS[callBluffContextAction.claimedCard as CardType]?.name ?? callBluffContextAction.claimedCard ?? 'a card'}` : CARDS[callBluffContextAction.claimedCard as CardType]?.name ?? callBluffContextAction.claimedCard ?? 'a card'}</>
                   }
                 </p>
                 <p className="text-slate-300 text-sm md:text-lg font-semibold">

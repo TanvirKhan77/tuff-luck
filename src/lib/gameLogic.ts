@@ -19,12 +19,12 @@ export const CARD_RULES: Record<CardType, CardRule> = {
     'K': {
         name: 'Count Taxula',
         deckCount: 4,
-        summary: 'Charge every other player $25 tax.',
-        singleAction: 'Claim this card to charge every other player $25. Targets may claim Count Taxula to block the tax.',
-        doubleAction: 'Claim two Count Taxulas to charge $50. A single Count Taxula only blocks $25 of a double tax.',
+        summary: 'Collect $75 tax split among all other players.',
+        singleAction: 'Claim this card to collect $75 total from other players. Targets may claim Count Taxula to block the tax.',
+        doubleAction: 'Claim two Count Taxulas to collect $150 total. A single Count Taxula only blocks half of a double tax.',
         blockText: 'Claim Count Taxula to block tax payments.',
         ui: {
-            actionLabel: 'Charge Tax $25',
+            actionLabel: 'Collect $75 Tax',
             blockLabel: 'Block Count Taxula'
         }
     },

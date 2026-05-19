@@ -409,7 +409,7 @@ export default function Home() {
         current_phase: {
           round: nextRoundIndex + 1, phase: 'transaction', currentPlayerIndex: 0,
           duel_schedule: schedule, duel_round_index: nextRoundIndex,
-          duel_pairs: nextPairs, pairs_resolved: [], actions: actionsAfterRound
+          duel_pairs: nextPairs, pairs_resolved: phase.pairs_resolved || [], actions: actionsAfterRound
         }
       }).eq('id', gameRoom.id);
     };
@@ -755,7 +755,7 @@ export default function Home() {
 
     switch (action.type) {
       case 'tax': {
-        const taxPerPlayer = action.claimCount === 2 ? 50 : 25;
+        const taxTotal = action.claimCount === 2 ? 150 : 75;
         const { data: latestPlayersForTax } = await supabase
           .from('players')
           .select('*')
@@ -763,12 +763,13 @@ export default function Home() {
           .order('player_index', { ascending: true });
         const fetchedTaxRoster = (latestPlayersForTax as Player[] | null) || [];
         const taxRoster = fetchedTaxRoster.length > 0 ? fetchedTaxRoster : players;
+        const otherActivePlayers = taxRoster.filter(p => p.id !== action.playerId && p.is_active);
+        const otherCount = otherActivePlayers.length;
+        const chargePerPlayer = otherCount > 0 ? Math.ceil(taxTotal / otherCount) : 0;
         const charges: Record<string, number> = {};
-        for (const player of taxRoster) {
-          if (player.id !== action.playerId && player.is_active) {
-            const available = getAvailableMoney(player);
-            charges[player.id] = Math.min(taxPerPlayer, available);
-          }
+        for (const player of otherActivePlayers) {
+          const available = getAvailableMoney(player);
+          charges[player.id] = Math.min(chargePerPlayer, available);
         }
         for (const playerId in charges) {
           const chargedPlayer = taxRoster.find(p => p.id === playerId);
@@ -781,7 +782,7 @@ export default function Home() {
             });
           }
         }
-        newActions = [...existingActions, { ...action, amount: taxPerPlayer, charges, ts: action.ts ?? Date.now() }];
+        newActions = [...existingActions, { ...action, amount: taxTotal, charges, ts: action.ts ?? Date.now() }];
         break;
       }
       case 'insurance': {
@@ -1383,7 +1384,7 @@ export default function Home() {
         if (freshStatus === 'transaction_1') {
           await supabase.from('game_rooms').update({
             status: 'transaction_2',
-            current_phase: { ...phaseForAdvance, round: phaseForAdvance.round ?? ((phaseForAdvance.duel_round_index ?? 0) + 1), phase: 'transaction', currentPlayerIndex: 0, actions: [] }
+            current_phase: { ...phaseForAdvance, round: phaseForAdvance.round ?? ((phaseForAdvance.duel_round_index ?? 0) + 1), phase: 'transaction', currentPlayerIndex: 0, actions: phaseForAdvance.actions || [] }
           }).eq('id', gameRoom.id);
         } else if (freshStatus === 'transaction_2') {
           const schedule = phaseForAdvance.duel_schedule && phaseForAdvance.duel_schedule.length > 0
@@ -2006,7 +2007,7 @@ export default function Home() {
     const action: any = { type, playerId: currentPlayer?.id, claimedCard, claimCount, timestamp: Date.now() };
     switch (type) {
       case 'tax':
-        if (claimedCard === 'K') { action.amount = claimCount === 2 ? 50 : 25; handleGameAction(action); }
+        if (claimedCard === 'K') { action.amount = claimCount === 2 ? 150 : 75; handleGameAction(action); }
         break;
       case 'insurance':
         if (claimedCard === '4' && getUninsuredMoney(currentPlayer || {} as Player) >= (claimCount === 2 ? FIXED_INSURANCE_AMOUNT * 2 : FIXED_INSURANCE_AMOUNT)) { action.amount = claimCount === 2 ? FIXED_INSURANCE_AMOUNT * 2 : FIXED_INSURANCE_AMOUNT; handleGameAction(action); }
@@ -2064,7 +2065,7 @@ export default function Home() {
     const target = callBluffContextAction;
     if (!target) return;
     const charge = target.charges?.[currentPlayer?.id || ''] || target.amount || 0;
-    const blockedAmount = (target.claimCount || 1) === 2 && blockClaimCount === 1 ? Math.min(25, charge) : charge;
+    const blockedAmount = (target.claimCount || 1) === 2 && blockClaimCount === 1 ? Math.ceil(charge / 2) : charge;
     const amountPaid = Math.max(charge - blockedAmount, 0);
     handleGameAction({ type: 'block_tax', playerId: currentPlayer?.id, taxerId: target.playerId, claimedCard: 'K', claimCount: blockClaimCount, blockedAmount, amountPaid });
   };
@@ -2072,8 +2073,9 @@ export default function Home() {
   const handlePayTaxEvt = () => {
     const target = callBluffContextAction;
     if (!target) return;
+    const charge = target.charges?.[currentPlayer?.id || ''] || 0;
     const available = Math.max(0, getUninsuredMoney(currentPlayer || {} as Player));
-    handleGameAction({ type: 'pay_tax', playerId: currentPlayer?.id, taxerId: target.playerId, amount: Math.min(25, available) });
+    handleGameAction({ type: 'pay_tax', playerId: currentPlayer?.id, taxerId: target.playerId, amount: Math.min(charge, available) });
   };
 
   const handleAcceptStealEvt = () => {
@@ -2157,7 +2159,7 @@ export default function Home() {
   const getActionSummary = (action: any) => {
     if (!action) return 'No action';
     if (action.type === 'game_finished') { const winner = action.winnerName || winnerPlayerName || 'No Winner'; return `Winner: ${winner}${typeof action.winnerMoney === 'number' ? ` with $${action.winnerMoney}` : ''}`; }
-    if (action.type === 'tax') return `claimed ${CARD_RULES.K.name} and charged $${action.amount ?? 25} tax`;
+    if (action.type === 'tax') return `claimed ${CARD_RULES.K.name} and collected $${action.amount ?? 75} tax`;
     if (action.type === 'insurance') return `claimed ${CARD_RULES['4'].name} and insured $${action.amount ?? 100}`;
     if (action.type === 'bribe') return `claimed ${CARD_RULES.Q.name} against ${action.targetPlayerName || 'a player'}`;
     if (action.type === 'lawsuit') return `claimed ${CARD_RULES.A.name} against ${action.targetPlayerName || 'a player'}`;
@@ -2305,7 +2307,16 @@ export default function Home() {
           </div>
 
           {/* Player Status Bar */}
-          <div className="mb-2 bg-slate-900/40 backdrop-blur border border-slate-700/30 rounded-lg py-1 px-2">
+          <div className="mb-2 bg-slate-900/40 backdrop-blur border border-slate-700/30 rounded-lg py-1 px-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 shrink-0 min-w-0">
+              <span className="text-[9px] font-black uppercase tracking-[0.12em] text-slate-400 shrink-0">{currentPhase === 'duel' ? '⚔️' : '🎯'}</span>
+              <span className="text-[10px] font-bold text-white truncate">
+                {currentPhase === 'finished' ? 'Game Over'
+                  : currentPhase === 'duel' ? 'Duel Phase'
+                  : isMyTurn ? 'Your Turn'
+                  : `${currentTurnPlayer?.player_name || 'Waiting'}'s Turn`}
+              </span>
+            </div>
             <PlayerStatusBar
               players={players}
               currentPlayer={currentPlayer}

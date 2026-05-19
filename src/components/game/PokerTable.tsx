@@ -26,7 +26,7 @@ export default function PokerTable({ activePlayers, currentPlayer, players, view
           const relativeIdx = (idx - currentIdx + total) % total;
           const angle = (relativeIdx / total) * 360 - 180;
           const baseRadius = viewportWidth < 480 ? 86 : viewportWidth < 640 ? 100 : viewportWidth < 768 ? 134 : viewportWidth < 1024 ? 200 : 248;
-          const hMultiplier = viewportWidth < 480 ? 1.6 : viewportWidth < 640 ? 1.8 : viewportWidth < 768 ? 1.75 : 1.85;
+          const hMultiplier = viewportWidth < 480 ? 1.75 : viewportWidth < 640 ? 1.95 : viewportWidth < 768 ? 1.9 : 2.0;
           const radiusX = baseRadius * hMultiplier;
           const verticalShift = viewportWidth < 480 ? 20 : viewportWidth < 640 ? 25 : viewportWidth < 768 ? 30 : 50;
           const x = Math.sin((angle * Math.PI) / 180) * radiusX;

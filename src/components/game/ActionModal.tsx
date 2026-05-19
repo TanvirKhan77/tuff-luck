@@ -71,7 +71,7 @@ export default function ActionModal({
 
           <div className="space-y-2">
             {claimedCard === 'K' && (
-              <button onClick={() => onAction('tax')} className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/40 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]">{claimCount === 2 ? 'Charge Double Tax $50' : CARD_RULES.K.ui.actionLabel}</button>
+              <button onClick={() => onAction('tax')} className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/40 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]">{claimCount === 2 ? 'Charge Double Tax $150' : CARD_RULES.K.ui.actionLabel}</button>
             )}
 
             {claimedCard === 'Q' && <BribeContent claimCount={claimCount} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} players={players} onToggleTarget={onToggleTarget} onAction={onAction} room={room} />}

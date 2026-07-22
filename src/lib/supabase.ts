@@ -1,13 +1,15 @@
-import { createClient } from '@supabase/supabase-js';
+import { createBrowserClient } from '@supabase/ssr';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
 if (!supabaseUrl || !supabaseAnonKey) {
-  console.error('Missing Supabase environment variables!');
+  throw new Error('Missing Supabase environment variables!');
 }
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+export const supabase = createBrowserClient(supabaseUrl, supabaseAnonKey, {
+  isSingleton: true,
+});
 
 export type CardType = 'K' | 'Q' | 'J' | 'A' | '7' | '4';
 
@@ -28,6 +30,7 @@ export const CARDS: Record<CardType, Card> = {
 
 export interface Player {
   id: string;
+  user_id?: string | null;
   game_room_id: string;
   player_name: string;
   player_index: number;
@@ -70,4 +73,35 @@ export interface GameAction {
   action_type: string;
   action_data: any;
   created_at: string;
+}
+
+export interface Profile {
+  id: string;
+  display_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UserStats {
+  user_id: string;
+  games_played: number;
+  wins: number;
+  losses: number;
+  total_final_money: number;
+  best_final_money: number;
+  last_played_at: string | null;
+  updated_at: string;
+}
+
+export interface GameHistory {
+  id: string;
+  game_room_id: string;
+  user_id: string;
+  room_code: string;
+  player_name: string;
+  placement: number;
+  final_money: number;
+  is_winner: boolean;
+  player_count: number;
+  played_at: string;
 }

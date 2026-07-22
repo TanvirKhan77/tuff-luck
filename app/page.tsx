@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { supabase, GameRoom, Player, CardType, CARDS } from '@/src/lib/supabase';
+import type { User } from '@supabase/supabase-js';
+import { supabase, GameRoom, Player, CardType, CARDS, GameHistory, Profile, UserStats } from '@/src/lib/supabase';
 import {
   CARD_RULES,
   canAffordFromTotal,
@@ -26,6 +27,7 @@ import {
   getSpendableMoney
 } from '@/src/lib/gameLogic';
 import GameLobby from '@/src/components/GameLobby';
+import AuthScreen, { PasswordRecoveryScreen } from '@/src/components/AuthScreen';
 import WaitingRoom from '@/src/components/WaitingRoom';
 import GameHeader from '@/src/components/game/GameHeader';
 import BluffBanner from '@/src/components/game/BluffBanner';
@@ -48,7 +50,43 @@ type ActivityCue = { id: string; title: string; message: string; tone: ActivityT
 const EMPTY_ACTIONS: any[] = [];
 const FIXED_INSURANCE_AMOUNT = 100;
 
+interface NewPlayerRecord {
+  id: string;
+  game_room_id: string;
+  player_name: string;
+  player_index: number;
+  money: number;
+  cards: CardType[];
+  is_active: boolean;
+  insurance_amount: number;
+  invested_amount: number;
+  has_one_card_penalty: boolean;
+}
+
+const isMissingPlayerUserId = (error: { code?: string; message?: string } | null) =>
+  error?.code === 'PGRST204' && Boolean(error.message?.includes("'user_id'") && error.message.includes("'players'"));
+
+const insertPlayerForUser = async (player: NewPlayerRecord, userId: string) => {
+  const ownedInsert = await supabase
+    .from('players')
+    .insert({ ...player, user_id: userId })
+    .select()
+    .single();
+
+  if (!isMissingPlayerUserId(ownedInsert.error)) return ownedInsert;
+
+  console.warn('players.user_id is not installed; using the legacy player schema. Apply the auth stats migration to enable account ownership.');
+  return supabase.from('players').insert(player).select().single();
+};
+
 export default function Home() {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [user, setUser] = useState<User | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [userStats, setUserStats] = useState<UserStats | null>(null);
+  const [gameHistory, setGameHistory] = useState<GameHistory[]>([]);
+  const [accountLoading, setAccountLoading] = useState(false);
   // ── Game State (from App.tsx) ──
   const [appState, setAppState] = useState<AppState>('lobby');
   const [currentPlayerId, setCurrentPlayerId] = useState<string>('');
@@ -128,6 +166,58 @@ export default function Home() {
   const hasObservedActionStreamRef = useRef(false);
 
   const sfx = useSoundEffects();
+
+  useEffect(() => {
+    let mounted = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setUser(data.session?.user ?? null);
+      setAuthLoading(false);
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mounted) return;
+      setUser(session?.user ?? null);
+      setAuthLoading(false);
+      if (event === 'PASSWORD_RECOVERY') setIsPasswordRecovery(true);
+      if (event === 'SIGNED_OUT') {
+        setProfile(null);
+        setUserStats(null);
+        setGameHistory([]);
+        setAppState('lobby');
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const loadAccountData = useCallback(async () => {
+    if (!user) return;
+    setAccountLoading(true);
+    const [profileResult, statsResult, historyResult] = await Promise.all([
+      supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
+      supabase.from('user_stats').select('*').eq('user_id', user.id).maybeSingle(),
+      supabase.from('game_history').select('*').eq('user_id', user.id).order('played_at', { ascending: false }).limit(20),
+    ]);
+    setProfile(profileResult.data ? profileResult.data as Profile : null);
+    setUserStats(statsResult.data ? statsResult.data as UserStats : null);
+    setGameHistory(historyResult.data ? historyResult.data as GameHistory[] : []);
+    setAccountLoading(false);
+  }, [user]);
+
+  useEffect(() => {
+    setProfile(null);
+    setUserStats(null);
+    setGameHistory([]);
+    if (user) loadAccountData();
+  }, [user, loadAccountData]);
+
+  useEffect(() => {
+    if (gameRoom?.status === 'finished' && user) loadAccountData();
+  }, [gameRoom?.status, user, loadAccountData]);
 
   // ── Derived Values (from GameBoard.tsx) ──
   const showDialog = (dialog: {
@@ -241,17 +331,17 @@ export default function Home() {
 
   // ── Game actions ──
   const handleCreateGame = async (playerName: string) => {
+    if (!user) return;
     const roomCode = generateRoomCode();
     const tempPlayerId = crypto.randomUUID();
     const { data: room, error: roomError } = await supabase
       .from('game_rooms').insert({ code: roomCode, host_id: tempPlayerId, status: 'waiting', current_phase: {}, pot: 0 })
       .select().single();
     if (roomError || !room) { console.error('Error creating room:', roomError); return; }
-    const { data: player, error: playerError } = await supabase
-      .from('players').insert({
-        id: tempPlayerId, game_room_id: room.id, player_name: playerName, player_index: 0,
-        money: 200, cards: [], is_active: true, insurance_amount: 0, invested_amount: 0, has_one_card_penalty: false
-      }).select().single();
+    const { data: player, error: playerError } = await insertPlayerForUser({
+      id: tempPlayerId, game_room_id: room.id, player_name: playerName, player_index: 0,
+      money: 200, cards: [], is_active: true, insurance_amount: 0, invested_amount: 0, has_one_card_penalty: false
+    }, user.id);
     if (playerError || !player) { console.error('Error creating player:', playerError); return; }
     setCurrentPlayerId(tempPlayerId);
     setGameRoom(room);
@@ -261,6 +351,7 @@ export default function Home() {
   };
 
   const handleJoinGame = async (playerName: string, roomCode: string) => {
+    if (!user) return;
     const trimmedName = playerName.trim();
     const trimmedCode = roomCode.trim().toUpperCase();
     if (!trimmedName || !trimmedCode) { setJoinError('Please enter both name and room code'); return; }
@@ -272,16 +363,18 @@ export default function Home() {
       const { data: existingPlayers, error: playersError } = await supabase
         .from('players').select('*').eq('game_room_id', room.id).order('player_index', { ascending: true });
       if (playersError) { setJoinError('Failed to load room data. Please try again.'); return; }
-      const existingByName = (existingPlayers || []).find(
-        (p) => p.player_name.toLowerCase() === trimmedName.toLowerCase()
-      );
-      if (existingByName) {
-        await supabase.from('players').update({ is_active: true }).eq('id', existingByName.id);
+      const supportsAccountOwnership = (existingPlayers || []).some((player) => Object.prototype.hasOwnProperty.call(player, 'user_id'));
+      const existingPlayer = (existingPlayers || []).find((player) => player.user_id === user.id)
+        || (!supportsAccountOwnership
+          ? (existingPlayers || []).find((player) => player.player_name.toLowerCase() === trimmedName.toLowerCase())
+          : undefined);
+      if (existingPlayer) {
+        await supabase.from('players').update({ is_active: true }).eq('id', existingPlayer.id);
         setGameRoom(room);
-        setCurrentPlayerId(existingByName.id);
+        setCurrentPlayerId(existingPlayer.id);
         const { data: playersData } = await supabase
           .from('players').select('*').eq('game_room_id', room.id).order('player_index', { ascending: true });
-        if (playersData) { setPlayers(playersData); setCurrentPlayer(existingByName); }
+        if (playersData) { setPlayers(playersData); setCurrentPlayer(existingPlayer); }
         setAppState(room.status === 'waiting' ? 'waiting' : 'playing');
         return;
       }
@@ -290,13 +383,14 @@ export default function Home() {
         return;
       }
       if (existingPlayers && existingPlayers.length >= 6) { setJoinError('Room is full! Maximum 6 players allowed.'); return; }
+      const nameIsTaken = (existingPlayers || []).some((player) => player.player_name.toLowerCase() === trimmedName.toLowerCase());
+      if (nameIsTaken) { setJoinError('That table name is already in use in this room.'); return; }
       const newPlayerId = crypto.randomUUID();
       const playerIndex = existingPlayers ? existingPlayers.length : 0;
-      const { data: player, error: playerError } = await supabase
-        .from('players').insert({
-          id: newPlayerId, game_room_id: room.id, player_name: trimmedName, player_index: playerIndex,
-          money: 200, cards: [], is_active: true, insurance_amount: 0, invested_amount: 0, has_one_card_penalty: false
-        }).select().single();
+      const { data: player, error: playerError } = await insertPlayerForUser({
+        id: newPlayerId, game_room_id: room.id, player_name: trimmedName, player_index: playerIndex,
+        money: 200, cards: [], is_active: true, insurance_amount: 0, invested_amount: 0, has_one_card_penalty: false
+      }, user.id);
       if (playerError || !player) { setJoinError('Failed to join game. Please try again.'); return; }
       setCurrentPlayerId(newPlayerId);
       setGameRoom(room);
@@ -2135,6 +2229,9 @@ export default function Home() {
 
   const handleExit = () => setShowExitModal(true);
   const handleConfirmExit = () => { setShowExitModal(false); window.location.reload(); };
+  const handleSignOut = async () => {
+    await supabase.auth.signOut({ scope: 'local' });
+  };
   const closeDialog = () => setActiveDialog(null);
   const closeBluffResultDialog = () => setBluffResultDialog(null);
   const closeDuelResultDialog = () => setDuelResultDialog(null);
@@ -2208,8 +2305,19 @@ export default function Home() {
   const currentCardRule = claimedCard ? CARD_RULES[claimedCard] : null;
 
   // ── Render ──
+  if (authLoading) {
+    return <div className="game-shell flex min-h-screen items-center justify-center text-sm uppercase tracking-[0.2em] text-cyan-200">Loading account...</div>;
+  }
+
+  if (!user) return <AuthScreen />;
+
+  if (isPasswordRecovery) {
+    return <PasswordRecoveryScreen onComplete={() => setIsPasswordRecovery(false)} />;
+  }
+
   if (appState === 'lobby') {
-    return <GameLobby onCreateGame={handleCreateGame} onJoinGame={handleJoinGame} joinError={joinError} onClearJoinError={handleClearJoinError} />;
+    const defaultName = profile?.display_name || String(user.user_metadata?.display_name || user.email?.split('@')[0] || 'Player');
+    return <GameLobby onCreateGame={handleCreateGame} onJoinGame={handleJoinGame} joinError={joinError} onClearJoinError={handleClearJoinError} defaultPlayerName={defaultName} userEmail={user.email || ''} stats={userStats} history={gameHistory} accountLoading={accountLoading} onRefreshAccount={loadAccountData} onSignOut={handleSignOut} />;
   }
 
   if (appState === 'waiting') {

@@ -1,6 +1,6 @@
 # Tuff Luck
 
-A real-time multiplayer bluff-and-strategy card game built with React + TypeScript + Vite and powered by Supabase Realtime.
+A real-time multiplayer bluff-and-strategy card game built with Next.js + TypeScript and powered by Supabase Auth, Postgres, and Realtime.
 
 This README documents the current implementation logic in the codebase, including game phases, card effects, bluff resolution, duel settlement, and turn gating.
 
@@ -10,15 +10,16 @@ This README documents the current implementation logic in the codebase, includin
 - Starting money: `$200` each
 - Cards in hand: `2` cards per player at game start
 - Main flow: Lobby -> Waiting Room -> Transaction Round 1 -> Transaction Round 2 -> Duel -> Finished
-- Backend: Supabase tables (`game_rooms`, `players`, `game_actions`) + Realtime subscriptions
+- Backend: Supabase Auth plus tables (`game_rooms`, `players`, `game_actions`, `profiles`, `user_stats`, `game_history`) and Realtime subscriptions
 
 ## Tech Stack
 
+- Next.js 14 App Router
 - React 18
 - TypeScript
-- Vite 5
 - Tailwind CSS
 - Supabase JS (`@supabase/supabase-js`)
+- Supabase SSR helpers (`@supabase/ssr`)
 - Lucide icons
 
 ## Game Data Model
@@ -55,12 +56,21 @@ Total: `20` cards. Cards are shuffled with Fisher-Yates.
 
 ## Environment Variables
 
-Create `.env` in project root:
+Create `.env.local` in the project root:
 
 ```env
-VITE_SUPABASE_URL=your_supabase_project_url
-VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
+NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
 ```
+
+### Authentication and history setup
+
+1. In Supabase Authentication, enable the Email provider.
+2. Add your local and deployed URLs under **Authentication -> URL Configuration** so confirmation and password-reset links can return to the app.
+3. Run `supabase/migrations/202607060001_auth_stats.sql` in the Supabase SQL editor. This adds account ownership, profiles, aggregate stats, game history, RLS policies, and the idempotent game-finish trigger.
+4. Keep `game_rooms` and `players` enabled in the `supabase_realtime` publication for multiplayer updates.
+
+The client never stores passwords. Supabase Auth owns credentials and browser sessions; only the public/publishable key belongs in `.env.local`.
 
 ## Run Locally
 

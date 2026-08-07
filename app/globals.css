@@ -59,8 +59,41 @@ body {
   perspective: 1000px;
 }
 
-.card-tilt:hover {
-  transform: rotateX(10deg) rotateY(10deg) scale(1.05);
+.game-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(103, 232, 249, 0.55) rgba(15, 23, 42, 0.6);
+  scrollbar-gutter: stable;
+}
+
+.game-scrollbar::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.game-scrollbar::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.6);
+  border-radius: 999px;
+}
+
+.game-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(103, 232, 249, 0.55);
+  border-radius: 999px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .card-tilt:not(:disabled):hover {
+    transform: rotateX(8deg) rotateY(8deg) translateY(-0.35rem) scale(1.035);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-tilt {
+    transition-duration: 0.01ms !important;
+  }
+
+  .card-tilt:hover {
+    transform: none !important;
+  }
 }
 
 .table-felt-board::before {

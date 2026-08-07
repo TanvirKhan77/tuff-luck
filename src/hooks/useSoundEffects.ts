@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 
 export function useSoundEffects() {
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -51,7 +51,7 @@ export function useSoundEffects() {
     } catch { /* audio not available */ }
   }, [getCtx]);
 
-  return {
+  return useMemo(() => ({
     playTurnStart: () => {
       playNote(523.25, 0.12, 'sine', 0.08);
       setTimeout(() => playNote(659.25, 0.12, 'sine', 0.08), 80);
@@ -102,5 +102,5 @@ export function useSoundEffects() {
     },
     playButtonClick: () => playNote(660, 0.05, 'sine', 0.04),
     playError: () => playNoise(0.15, 0.04),
-  };
+  }), [playNote, playNoise]);
 }

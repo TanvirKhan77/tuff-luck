@@ -46,14 +46,20 @@ export interface Player {
 export interface GameRoom {
   id: string;
   code: string;
+  room_name: string;
   host_id: string;
   status: 'waiting' | 'transaction_1' | 'transaction_2' | 'duel' | 'finished';
   current_phase: {
     round?: number;
     phase?: string;
     currentPlayerIndex?: number;
+    currentPlayerId?: string;
+    turnSequence?: number;
+    actionRevision?: number;
     duelists?: string[];
     actions?: any[];
+    action_history?: any[];
+    duel_results?: any[];
     duel_schedule?: string[][][];
     duel_round_index?: number;
     duel_pairs?: string[][];
@@ -64,6 +70,30 @@ export interface GameRoom {
   pot: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface AvailableRoom {
+  id: string;
+  code: string;
+  room_name: string;
+  host_name: string;
+  player_count: number;
+  created_at: string;
+  belongs_to_current_user?: boolean;
+}
+
+export interface GameJoinRequest {
+  id: string;
+  game_room_id: string;
+  requester_user_id: string;
+  player_name: string;
+  status: 'pending' | 'approved' | 'rejected';
+  player_id: string | null;
+  requested_at: string;
+  responded_at: string | null;
+  updated_at: string;
+  room_name?: string;
+  room_code?: string;
 }
 
 export interface GameAction {

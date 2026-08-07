@@ -1,1 +1,1 @@
-self.__REACT_LOADABLE_MANIFEST="{\"app\\\\page.tsx -> @/src/lib/gameLogic\":{\"id\":\"app\\\\page.tsx -> @/src/lib/gameLogic\",\"files\":[]}}"
+self.__REACT_LOADABLE_MANIFEST='{"app\\\\page.tsx -> @/src/lib/gameLogic":{"id":273,"files":[]}}';

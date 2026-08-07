@@ -10,15 +10,18 @@
       "page": "/",
       "matchers": [
         {
-          "regexp": "^/.*$",
-          "originalSource": "/:path*"
+          "regexp": "^(?:\\/(_next\\/data\\/[^/]{1,}))?(?:\\/((?!_next\\/static|_next\\/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*))(.json)?[\\/#\\?]?$",
+          "originalSource": "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)"
         }
       ],
       "wasm": [],
       "assets": [],
       "env": {
-        "__NEXT_BUILD_ID": "development",
-        "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY": "IlLl83o5SpoCUbiB1Q8o8F440zfMCuSBSiP5WauPE/I="
+        "__NEXT_BUILD_ID": "RyaUvZDZpGZzTrP5TFzLr",
+        "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY": "Br1MEW6KknIuwkk7BCXyaT2KG83Ec9F9H9KaFOrL2Lk=",
+        "__NEXT_PREVIEW_MODE_ID": "1d756714d04e2f32189ec8001c284af9",
+        "__NEXT_PREVIEW_MODE_ENCRYPTION_KEY": "c9a6d9fc4d7c12ca7d52f118d039e5b071d7c25d1c67858ea9dff7247f7fec9f",
+        "__NEXT_PREVIEW_MODE_SIGNING_KEY": "3f67d25b8a4339714b95049c70653ebbd3cff60c8e10a87841aec22551e1fad8"
       }
     }
   },

@@ -1,8 +1,9 @@
 'use client';
 
+import { memo } from 'react';
 import { Trophy, Swords } from 'lucide-react';
 import type { Player, GameRoom } from '@/src/lib/supabase';
-import { getPairKey } from '@/src/lib/gameLogic';
+import { getCurrentDuelPair, getPairKey } from '@/src/lib/gameLogic';
 import { getPlayerColor, getPlayerAvatar } from '@/src/lib/playerConfig';
 
 interface FixtureRound {
@@ -21,7 +22,9 @@ interface Props {
   phaseActions?: any[];
 }
 
-export default function DuelFixturesPanel({ fixtureRounds, currentDuelRoundIndex, playerById, resolvedPairKeys, room, latestDuelResult, phaseActions }: Props) {
+function DuelFixturesPanel({ fixtureRounds, currentDuelRoundIndex, playerById, resolvedPairKeys, room, latestDuelResult, phaseActions }: Props) {
+  const activePair = getCurrentDuelPair(room.current_phase?.duel_pairs || [], room.current_phase?.pairs_resolved || []);
+  const activePairKey = activePair ? getPairKey(activePair) : '';
   function findDuelResult(pair: string[]) {
     if (!phaseActions) return null;
     const pairKey = getPairKey(pair);
@@ -59,7 +62,7 @@ export default function DuelFixturesPanel({ fixtureRounds, currentDuelRoundIndex
                   const right = playerById.get(pair[1]);
                   const pairKey = getPairKey(pair);
                   const isResolved = resolvedPairKeys.has(pairKey);
-                  const isLivePair = isCurrentRound && (room.current_phase?.duel_pairs || []).some((p: string[]) => getPairKey(p) === pairKey);
+                  const isLivePair = isCurrentRound && pairKey === activePairKey;
                   const duelResult = findDuelResult(pair);
                   const isDraw = duelResult?.winnerName === 'DRAW';
                   const winnerPlayer = isDraw ? null : duelResult?.winnerId ? playerById.get(duelResult.winnerId) : null;
@@ -122,3 +125,5 @@ export default function DuelFixturesPanel({ fixtureRounds, currentDuelRoundIndex
     </div>
   );
 }
+
+export default memo(DuelFixturesPanel);

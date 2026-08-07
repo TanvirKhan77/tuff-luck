@@ -1,12 +1,11 @@
 'use client';
 
 import { LogOut, Copy, Check } from 'lucide-react';
-import { useState } from 'react';
-import type { GameRoom, Player } from '@/src/lib/supabase';
+import { memo, useState } from 'react';
+import type { GameRoom } from '@/src/lib/supabase';
 
 interface Props {
   room: GameRoom;
-  currentPlayer: Player;
   isMyTurn: boolean;
   headerTurnLabel: string;
   getPhaseDisplay: () => string;
@@ -17,8 +16,8 @@ interface Props {
   onExit: () => void;
 }
 
-export default function GameHeader({
-  room, currentPlayer, isMyTurn, headerTurnLabel,
+function GameHeader({
+  room, isMyTurn, headerTurnLabel,
   getPhaseDisplay, winnerPlayerName, currentPhase,
   leftSidebarOpen = true, rightSidebarOpen = true, onExit
 }: Props) {
@@ -31,10 +30,10 @@ export default function GameHeader({
   };
 
   return (
-    <div className={`fixed top-0 left-[48px] right-[48px] z-40 overflow-hidden ${
-      leftSidebarOpen ? 'xl:left-[320px]' : ''
+    <div className={`fixed top-0 left-0 right-0 z-40 overflow-hidden ${
+      leftSidebarOpen ? 'xl:left-[320px]' : 'xl:left-[48px]'
     } ${
-      rightSidebarOpen ? 'xl:right-[320px]' : ''
+      rightSidebarOpen ? 'xl:right-[320px]' : 'xl:right-[48px]'
     }`}>
       <div className="neon-panel rounded-none px-2 sm:px-3 md:px-4 py-1.5 sm:py-2 md:py-2.5 border-b border-cyan-400/20 relative h-full">
         <div className="absolute inset-0 bg-gradient-to-r from-cyan-400/10 via-transparent to-fuchsia-400/10"></div>
@@ -75,3 +74,5 @@ export default function GameHeader({
     </div>
   );
 }
+
+export default memo(GameHeader);

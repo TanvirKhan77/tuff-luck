@@ -1,5 +1,6 @@
 'use client';
 
+import { memo } from 'react';
 import type { Player } from '@/src/lib/supabase';
 import { getPlayerColor, getPlayerAvatar } from '@/src/lib/playerConfig';
 
@@ -123,7 +124,7 @@ const STATUS_CONFIG = {
   idle: { bg: 'bg-slate-800/20 border-slate-700/20', dot: 'bg-slate-600', pulse: '' },
 };
 
-export default function PlayerStatusBar(props: Props) {
+function PlayerStatusBar(props: Props) {
   const statuses = getPlayerStatuses(props);
   const currentPlayerId = props.currentPlayer?.id;
 
@@ -150,3 +151,5 @@ export default function PlayerStatusBar(props: Props) {
     </div>
   );
 }
+
+export default memo(PlayerStatusBar);

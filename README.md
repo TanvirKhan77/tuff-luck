@@ -67,7 +67,7 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
 
 1. In Supabase Authentication, enable the Email provider.
 2. Add your local and deployed URLs under **Authentication -> URL Configuration** so confirmation and password-reset links can return to the app.
-3. Run `supabase/migrations/202607060001_auth_stats.sql` in the Supabase SQL editor. This adds account ownership, profiles, aggregate stats, game history, RLS policies, and the idempotent game-finish trigger.
+3. Apply the SQL files in `supabase/migrations` in filename order (or run `supabase db push`). They add account ownership, profiles, stats/history, RLS policies, recoverable multiplayer action locks, atomic shared action projection, named rooms, and host-approved join requests.
 4. Keep `game_rooms` and `players` enabled in the `supabase_realtime` publication for multiplayer updates.
 
 The client never stores passwords. Supabase Auth owns credentials and browser sessions; only the public/publishable key belongs in `.env.local`.
@@ -137,7 +137,9 @@ create table if not exists game_actions (
 ### Create Game
 
 - Generates 6-char room code via `generateRoomCode()`.
-- Creates `game_rooms` row with `status='waiting'`.
+- The host supplies a public room name (2-40 characters).
+- Atomically creates the `game_rooms` row and host player through `create_named_game_room`.
+- Creates the room with `status='waiting'`.
 - Creates host player with:
   - `money=200`
   - `cards=[]` initially
@@ -147,6 +149,11 @@ create table if not exists game_actions (
 
 ### Join Game
 
+- Waiting rooms created by other players appear in the public lobby with their host and player count.
+- A player can send a named join request; the host approves or declines it from the waiting room.
+- Approval atomically creates the new player seat while enforcing the six-player limit and unique table names.
+- Approved players can enter from the "Your join requests" panel.
+- The private room-code flow remains available for direct invites.
 - Player name + room code are trimmed and normalized.
 - If same name already exists in room (case-insensitive), player rejoins that record (`is_active=true`), even if game already started.
 - New join is blocked when:
@@ -162,6 +169,7 @@ When in a room, app subscribes to:
 
 - `game_rooms` row changes for room status/phase updates
 - `players` table changes for roster/money/cards updates
+- `game_join_requests` changes for host approvals and requester status updates
 
 ### GameBoard subscriptions
 
@@ -345,16 +353,17 @@ Turn advances immediately on:
 
 ## NPM Scripts
 
-- `npm run dev` - Start Vite dev server
+- `npm run dev` - Start the Next.js development server
 - `npm run build` - Production build
-- `npm run preview` - Preview production build
+- `npm run start` - Serve the production build
 - `npm run lint` - ESLint
+- `npm test` - Run the game-logic regression suite
 - `npm run typecheck` - TypeScript type check
 
 ## Key Files
 
-- `src/App.tsx` - Game state orchestration, Supabase writes, phase transitions, action resolver
-- `src/components/GameBoard.tsx` - In-game UI, action prompts, bluff response UI, duel inputs
+- `app/page.tsx` - Game state orchestration, Supabase writes, phase transitions, and action recovery
+- `src/components/game/` - In-game UI, action prompts, bluff responses, fixtures, and duel inputs
 - `src/components/GameLobby.tsx` - Create/join room UI
 - `src/components/WaitingRoom.tsx` - Pre-game room and host start
 - `src/lib/gameLogic.ts` - Deck utilities, duel winner logic, round-robin duel scheduling

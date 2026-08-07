@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CardType, GameRoom, Player } from '@/src/lib/supabase';
 import { CARDS } from '@/src/lib/supabase';
 import { CARD_RULES, getCardIcon, getUninsuredMoney, getSpendableMoney, getUpcomingDuelPairs } from '@/src/lib/gameLogic';
@@ -37,11 +37,66 @@ export default function ActionModal({
   secondaryInvestAmount, room, onSetClaimCount, onToggleTarget,
   onInvestAmountChange, onSecondaryInvestAmountChange, onAction, onClose
 }: Props) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!show) return;
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const animationFrame = window.requestAnimationFrame(() => dialogRef.current?.focus());
+
+    return () => {
+      window.cancelAnimationFrame(animationFrame);
+      previouslyFocused?.focus();
+    };
+  }, [show]);
+
+  const handleDialogKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onClose();
+      return;
+    }
+
+    if (event.key !== 'Tab' || !dialogRef.current) return;
+    const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+    ));
+    if (focusable.length === 0) {
+      event.preventDefault();
+      dialogRef.current.focus();
+      return;
+    }
+
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const activeElement = document.activeElement;
+    if (event.shiftKey && (activeElement === first || activeElement === dialogRef.current || !dialogRef.current.contains(activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   if (!show || !claimedCard) return null;
 
+  const allowsDoubleClaim = canDoubleClaim && claimedCard !== '7';
+  const effectiveClaimCount: 1 | 2 = allowsDoubleClaim ? claimCount : 1;
+
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-2 sm:p-3" onClick={onClose}>
-      <div className="bg-gradient-to-br from-slate-900/95 via-slate-900 to-slate-950 rounded-2xl p-2.5 sm:p-3.5 md:p-4 max-w-[90vw] sm:max-w-[22rem] w-full border border-cyan-300/35 shadow-[0_20px_50px_rgba(0,0,0,0.6)] relative overflow-hidden" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/80 p-2 pb-[calc(0.5rem_+_env(safe-area-inset-bottom))] backdrop-blur-md sm:items-center sm:p-3" onClick={onClose}>
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="action-modal-title"
+        aria-describedby="action-modal-description"
+        tabIndex={-1}
+        onKeyDown={handleDialogKeyDown}
+        className="game-scrollbar relative max-h-[calc(100dvh_-_1rem_-_env(safe-area-inset-bottom))] w-full max-w-[calc(100vw_-_1rem)] overflow-y-auto overscroll-contain rounded-2xl border border-cyan-300/35 bg-gradient-to-br from-slate-900/95 via-slate-900 to-slate-950 p-2.5 shadow-[0_20px_50px_rgba(0,0,0,0.6)] outline-none touch-manipulation sm:max-h-[calc(100dvh_-_1.5rem)] sm:max-w-[22rem] sm:p-3.5 md:p-4 [&_button]:min-h-11 [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-cyan-200 [&_input]:min-h-11"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="absolute inset-0 bg-gradient-to-br from-cyan-500/10 via-blue-500/10 to-fuchsia-500/10"></div>
         <div className="relative z-10">
           <div className="rounded-xl border border-cyan-300/35 bg-slate-900/80 p-3 mb-3 shadow-[0_0_20px_rgba(34,211,238,0.15)]">
@@ -49,38 +104,42 @@ export default function ActionModal({
               <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-300 to-fuchsia-300 text-slate-900 font-black flex items-center justify-center text-lg shrink-0">{getCardIcon(claimedCard)}</div>
               <div className="min-w-0">
                 <p className="text-cyan-100 text-[10px] font-black uppercase tracking-[0.14em]">Claim Card</p>
-                <p className="text-white text-sm font-bold truncate">{cardInfo?.name} ({claimedCard})</p>
+                <p id="action-modal-title" className="break-words text-sm font-bold text-white">{cardInfo?.name} ({claimedCard})</p>
                 <p className="text-slate-300 text-[11px]">Players can call your bluff.</p>
               </div>
             </div>
           </div>
 
-          <div className="text-left mb-2 space-y-1 break-words">
+          <div id="action-modal-description" className="text-left mb-2 space-y-1 break-words">
             <p className="text-slate-200 text-[11px] md:text-xs leading-relaxed">{cardRule?.summary}</p>
             <p className="text-slate-300 text-[11px] md:text-xs leading-relaxed">Single: {cardRule?.singleAction}</p>
-            <p className="text-slate-400 text-[11px] md:text-xs leading-relaxed">Double: {cardRule?.doubleAction}</p>
+            {claimedCard === '7' ? (
+              <p className="text-orange-200 text-[11px] md:text-xs leading-relaxed">Single claim only: Captain Rosebeard cannot be doubled.</p>
+            ) : (
+              <p className="text-slate-400 text-[11px] md:text-xs leading-relaxed">Double: {cardRule?.doubleAction}</p>
+            )}
             {cardRule?.blockText && <p className="text-cyan-200 text-[11px] md:text-xs leading-relaxed">Block: {cardRule.blockText}</p>}
           </div>
 
-          {canDoubleClaim && (
+          {allowsDoubleClaim && (
             <div className="mb-3 grid grid-cols-2 gap-2">
-              <button onClick={() => onSetClaimCount(1)} className={`py-2 rounded-lg border font-black uppercase text-[11px] tracking-[0.08em] ${claimCount === 1 ? 'bg-cyan-300 text-slate-950 border-cyan-300' : 'bg-slate-800 text-slate-200 border-slate-600'}`}>Single Claim</button>
-              <button onClick={() => onSetClaimCount(2)} className={`py-2 rounded-lg border font-black uppercase text-[11px] tracking-[0.08em] ${claimCount === 2 ? 'bg-orange-300 text-slate-950 border-orange-300' : 'bg-slate-800 text-slate-200 border-slate-600'}`}>Double Claim</button>
+              <button type="button" aria-pressed={effectiveClaimCount === 1} onClick={() => onSetClaimCount(1)} className={`py-2 rounded-lg border font-black uppercase text-[11px] tracking-[0.08em] ${effectiveClaimCount === 1 ? 'bg-cyan-300 text-slate-950 border-cyan-300' : 'bg-slate-800 text-slate-200 border-slate-600'}`}>Single Claim</button>
+              <button type="button" aria-pressed={effectiveClaimCount === 2} onClick={() => onSetClaimCount(2)} className={`py-2 rounded-lg border font-black uppercase text-[11px] tracking-[0.08em] ${effectiveClaimCount === 2 ? 'bg-orange-300 text-slate-950 border-orange-300' : 'bg-slate-800 text-slate-200 border-slate-600'}`}>Double Claim</button>
             </div>
           )}
 
           <div className="space-y-2">
             {claimedCard === 'K' && (
-              <button onClick={() => onAction('tax')} className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/40 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]">{claimCount === 2 ? 'Charge Double Tax $50/Player' : CARD_RULES.K.ui.actionLabel}</button>
+              <button type="button" onClick={() => onAction('tax')} className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/40 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]">{effectiveClaimCount === 2 ? 'Charge Double Tax $50/Player' : CARD_RULES.K.ui.actionLabel}</button>
             )}
 
-            {claimedCard === 'Q' && <BribeContent claimCount={claimCount} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} players={players} onToggleTarget={onToggleTarget} onAction={onAction} room={room} />}
-            {claimedCard === 'J' && <InvestContent claimCount={claimCount} upcomingDuelists={upcomingDuelists} selectedTargetIds={selectedTargetIds} maxBetAmount={maxBetAmount} investAmount={investAmount} secondaryInvestAmount={secondaryInvestAmount} onToggleTarget={onToggleTarget} onInvestAmountChange={onInvestAmountChange} onSecondaryInvestAmountChange={onSecondaryInvestAmountChange} onAction={onAction} />}
-            {claimedCard === 'A' && <LawsuitContent claimCount={claimCount} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} players={players} onToggleTarget={onToggleTarget} onAction={onAction} />}
-            {claimedCard === '7' && <StealContent claimCount={claimCount} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} onToggleTarget={onToggleTarget} onAction={onAction} />}
-            {claimedCard === '4' && <InsuranceContent claimCount={claimCount} currentPlayer={currentPlayer} onAction={onAction} />}
+            {claimedCard === 'Q' && <BribeContent claimCount={effectiveClaimCount} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} players={players} onToggleTarget={onToggleTarget} onAction={onAction} room={room} />}
+            {claimedCard === 'J' && <InvestContent claimCount={effectiveClaimCount} upcomingDuelists={upcomingDuelists} selectedTargetIds={selectedTargetIds} maxBetAmount={maxBetAmount} investAmount={investAmount} secondaryInvestAmount={secondaryInvestAmount} onToggleTarget={onToggleTarget} onInvestAmountChange={onInvestAmountChange} onSecondaryInvestAmountChange={onSecondaryInvestAmountChange} onAction={onAction} />}
+            {claimedCard === 'A' && <LawsuitContent claimCount={effectiveClaimCount} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} players={players} onToggleTarget={onToggleTarget} onAction={onAction} />}
+            {claimedCard === '7' && <StealContent claimCount={1} activePlayers={activePlayers} currentPlayer={currentPlayer} selectedTargetIds={selectedTargetIds} onToggleTarget={onToggleTarget} onAction={onAction} />}
+            {claimedCard === '4' && <InsuranceContent claimCount={effectiveClaimCount} currentPlayer={currentPlayer} onAction={onAction} />}
 
-            <button onClick={onClose} className="w-full py-2.5 bg-slate-800/95 hover:bg-slate-700 text-slate-100 font-black uppercase tracking-[0.08em] rounded-lg border border-slate-500/60 transition-all">CANCEL</button>
+            <button type="button" onClick={onClose} className="w-full py-2.5 bg-slate-800/95 hover:bg-slate-700 text-slate-100 font-black uppercase tracking-[0.08em] rounded-lg border border-slate-500/60 transition-all">CANCEL</button>
           </div>
         </div>
       </div>
@@ -107,7 +166,7 @@ function BribeContent({ claimCount, activePlayers, currentPlayer, selectedTarget
           <button onClick={() => switchMode('bribe')} className="flex-1 py-1.5 rounded-lg border text-[10px] font-black uppercase tracking-[0.08em] bg-slate-800 text-slate-200 border-slate-600 hover:border-cyan-300/40">Bribe Insurance</button>
           <button className="flex-1 py-1.5 rounded-lg border text-[10px] font-black uppercase tracking-[0.08em] bg-orange-500/20 text-orange-200 border-orange-400/50">Fix Match</button>
         </div>
-        <p className="text-slate-300 text-[11px] font-semibold mb-2">Swap two players' positions in the duel schedule (${claimCount === 2 ? 50 : 25}). Only affects future rounds.</p>
+        <p className="text-slate-300 text-[11px] font-semibold mb-2">Swap two players&apos; positions in the duel schedule (${claimCount === 2 ? 50 : 25}). Only affects future rounds.</p>
         {futureRounds.length > 0 && (
           <div className="mb-2 p-2 rounded-lg bg-slate-800/50 border border-slate-700">
             <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.1em] mb-1">Current Fixtures:</p>
@@ -125,7 +184,7 @@ function BribeContent({ claimCount, activePlayers, currentPlayer, selectedTarget
         <p className="text-slate-400 text-xs mb-1">Select 2 players to swap:</p>
         <div className="space-y-2 max-h-40 overflow-y-auto">
           {activePlayers.filter((p: Player) => p.id !== currentPlayer.id).map((p: Player) => (
-            <button key={p.id} onClick={() => onToggleTarget(p.id, 2)} className={`w-full py-2.5 px-3 rounded-lg font-black text-[11px] uppercase tracking-[0.08em] transition-all border ${selectedTargetIds.includes(p.id) ? 'bg-orange-500/25 border-orange-400/55 text-orange-100' : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-orange-300/40 hover:text-orange-100'}`}>{p.player_name} ({p.cards?.length || 0} cards)</button>
+            <button key={p.id} onClick={() => onToggleTarget(p.id, 2)} className={`w-full min-w-0 break-words px-3 py-2.5 text-center text-[11px] font-black uppercase leading-snug tracking-[0.08em] [overflow-wrap:anywhere] transition-all rounded-lg border ${selectedTargetIds.includes(p.id) ? 'bg-orange-500/25 border-orange-400/55 text-orange-100' : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-orange-300/40 hover:text-orange-100'}`}>{p.player_name} ({p.cards?.length || 0} cards)</button>
           ))}
         </div>
         {selectedTargetIds.length === 2 && getAvailableMoney(currentPlayer) >= (claimCount === 2 ? 50 : 25) && (
@@ -146,7 +205,7 @@ function BribeContent({ claimCount, activePlayers, currentPlayer, selectedTarget
       <p className="text-slate-400 text-sm">{CARD_RULES.Q.ui.targetPrompt}</p>
       <div className="space-y-2 max-h-40 overflow-y-auto">
         {activePlayers.filter((p: Player) => p.id !== currentPlayer.id && p.insurance_amount > 0).map((p: Player) => (
-          <button key={p.id} onClick={() => onToggleTarget(p.id, claimCount === 2 ? 2 : 1)} className={`w-full py-2.5 px-3 rounded-lg font-black text-[11px] uppercase tracking-[0.08em] transition-all border ${selectedTargetIds.includes(p.id) ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100' : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'}`}>{p.player_name} (Insured: ${p.insurance_amount})</button>
+          <button key={p.id} onClick={() => onToggleTarget(p.id, claimCount === 2 ? 2 : 1)} className={`w-full min-w-0 break-words px-3 py-2.5 text-center text-[11px] font-black uppercase leading-snug tracking-[0.08em] [overflow-wrap:anywhere] transition-all rounded-lg border ${selectedTargetIds.includes(p.id) ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100' : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'}`}>{p.player_name} (Insured: ${p.insurance_amount})</button>
         ))}
       </div>
       {(() => {
@@ -165,7 +224,7 @@ function InvestContent({ claimCount, upcomingDuelists, selectedTargetIds, maxBet
       <p className="text-slate-400 text-sm">{CARD_RULES.J.ui.targetPrompt}</p>
       <div className="space-y-2 max-h-32 overflow-y-auto mb-3">
         {upcomingDuelists.map((p: Player) => (
-          <button key={p.id} onClick={() => onToggleTarget(p.id, claimCount === 2 ? 2 : 1)} className={`w-full py-2 px-4 rounded-lg font-bold transition-all ${selectedTargetIds.includes(p.id) ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100' : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'}`}>{p.player_name}</button>
+          <button key={p.id} onClick={() => onToggleTarget(p.id, claimCount === 2 ? 2 : 1)} className={`w-full min-w-0 break-words rounded-lg px-4 py-2 text-center font-bold leading-snug [overflow-wrap:anywhere] transition-all ${selectedTargetIds.includes(p.id) ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100' : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'}`}>{p.player_name}</button>
         ))}
       </div>
       {upcomingDuelists.length === 0 && <p className="text-red-400 text-sm text-center">No upcoming duelists are available for betting yet.</p>}
@@ -180,9 +239,10 @@ function InvestContent({ claimCount, upcomingDuelists, selectedTargetIds, maxBet
           <input type="number" min={1} max={Math.max(maxBetAmount, 1)} step={1} value={secondaryInvestAmount} onChange={(e) => onSecondaryInvestAmountChange(Number(e.target.value))} className="w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-white outline-none focus:border-cyan-300" />
         </div>
       )}
-      {(selectedTargetIds.length >= 1 && selectedTargetIds.length <= claimCount) && investAmount > 0 && investAmount <= maxBetAmount && (claimCount === 1 || secondaryInvestAmount > 0) && (claimCount === 1 || investAmount + secondaryInvestAmount <= maxBetAmount) && (
+      {selectedTargetIds.length === claimCount && investAmount > 0 && investAmount <= maxBetAmount && (claimCount === 1 || secondaryInvestAmount > 0) && (claimCount === 1 || investAmount + secondaryInvestAmount <= maxBetAmount) && (
         <button onClick={() => onAction('invest')} className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/35 transition-all shadow-[0_8px_22px_rgba(56,189,248,0.32)]">{claimCount === 2 ? `Place $${investAmount} + $${secondaryInvestAmount} Bets` : `Place $${investAmount} Bet`}</button>
       )}
+      {selectedTargetIds.length !== claimCount && <p className="text-amber-300 text-xs text-center">Select exactly {claimCount} {claimCount === 1 ? 'duelist' : 'different duelists'}.</p>}
       {(investAmount <= 0 || investAmount > maxBetAmount || (claimCount === 2 && (secondaryInvestAmount <= 0 || investAmount + secondaryInvestAmount > maxBetAmount))) && <p className="text-red-400 text-sm text-center">Enter a valid bet between $1 and ${maxBetAmount}.</p>}
     </>
   );
@@ -195,7 +255,7 @@ function LawsuitContent({ claimCount, activePlayers, currentPlayer, selectedTarg
       <p className="text-slate-400 text-sm">{CARD_RULES.A.ui.targetPrompt}</p>
       <div className="space-y-2 max-h-40 overflow-y-auto">
         {activePlayers.filter((p: Player) => p.id !== currentPlayer.id).map((p: Player) => (
-          <button key={p.id} onClick={() => onToggleTarget(p.id, claimCount === 2 ? 2 : 1)} className={`w-full py-2.5 px-3 rounded-lg font-black text-[11px] uppercase tracking-[0.08em] transition-all border ${selectedTargetIds.includes(p.id) ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100' : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'}`}>{p.player_name} (Vulnerable: ${Math.max(getAvailableMoney(p), 0)})</button>
+          <button key={p.id} onClick={() => onToggleTarget(p.id, claimCount === 2 ? 2 : 1)} className={`w-full min-w-0 break-words px-3 py-2.5 text-center text-[11px] font-black uppercase leading-snug tracking-[0.08em] [overflow-wrap:anywhere] transition-all rounded-lg border ${selectedTargetIds.includes(p.id) ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100' : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'}`}>{p.player_name} (Vulnerable: ${Math.max(getAvailableMoney(p), 0)})</button>
         ))}
       </div>
       {(() => {
@@ -217,7 +277,7 @@ function StealContent({ claimCount, activePlayers, currentPlayer, selectedTarget
       <p className="text-slate-400 text-sm">{CARD_RULES['7'].ui.targetPrompt}</p>
       <div className="space-y-2 max-h-40 overflow-y-auto">
         {activePlayers.filter((p: Player) => p.id !== currentPlayer.id).map((p: Player) => (
-          <button key={p.id} onClick={() => onToggleTarget(p.id, claimCount === 2 ? 2 : 1)} className={`w-full py-2.5 px-3 rounded-lg font-black text-[11px] uppercase tracking-[0.08em] transition-all border ${selectedTargetIds.includes(p.id) ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100' : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'}`}>{p.player_name} ({p.cards?.length || 0} cards)</button>
+          <button key={p.id} onClick={() => onToggleTarget(p.id, claimCount === 2 ? 2 : 1)} className={`w-full min-w-0 break-words px-3 py-2.5 text-center text-[11px] font-black uppercase leading-snug tracking-[0.08em] [overflow-wrap:anywhere] transition-all rounded-lg border ${selectedTargetIds.includes(p.id) ? 'bg-cyan-500/25 border-cyan-300/55 text-cyan-100' : 'bg-slate-800/90 border-slate-600 text-slate-200 hover:border-cyan-300/40 hover:text-cyan-100'}`}>{p.player_name} ({p.cards?.length || 0} cards)</button>
         ))}
       </div>
       {selectedTargetIds.length === claimCount && <button onClick={() => onAction('steal')} className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-fuchsia-600 hover:from-cyan-400 hover:to-fuchsia-500 text-white font-black uppercase tracking-[0.08em] rounded-lg border border-cyan-200/35 transition-all shadow-[0_8px_22px_rgba(34,211,238,0.32)]">{claimCount === 2 ? 'Seize Two Hands' : CARD_RULES['7'].ui.actionLabel}</button>}

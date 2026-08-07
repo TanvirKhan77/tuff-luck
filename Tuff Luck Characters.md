@@ -33,7 +33,7 @@ Losing both cards will result in an elimination of the player.
 
 ### Doubles
 
-A player can play both their cards claiming the same character. If a player claims to play two of the same cards, they can apply double action on that move.
+A player can play both their cards claiming the same character. If a player claims to play two of the same cards, they can apply double action on that move, except Captain Rosebeard (7), which is always a single claim.
 
 If two *Count Taxulas* are claimed, a player can charge $50 as double tax from other players.
 
@@ -41,7 +41,7 @@ If two *Merchantsteins* are claimed, a player can insure $200 in the bank.
 
 If two *Lady Bribesworths* are claimed, a player can bribe $50 to the bank to remove any player’s insured $200 from the bank, or any two players’ insured $100s from the bank.
 
-If two *Captain Rosebeards* are claimed, a player can steal two players’ hands at once. They must keep only two cards from all six, and return the other four cards back to the character card pile.
+*Captain Rosebeard* cannot be double-claimed. A player may seize only one other player's hand in a transaction.
 
 If two *Crude Laws* are claimed, a player can file two lawsuits on one player or two separate players. If double lawsuit is filed on one player, as a result that player must lose 75% of their uninsured stack to the bank. If lawsuits are filed on two players separately, then each of those two players must lose 50% of their uninsured stack to the bank.
 
@@ -154,4 +154,4 @@ There are three slotboards.
 There are two types of tokens.
 
 1. **Player tokens**: 5 per player to place on the duel slotboard.  
-2. **Special role tokens**: *Banker* and *Matchmaker*. 
+2. **Special role tokens**: *Banker* and *Matchmaker*.

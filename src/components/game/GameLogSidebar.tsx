@@ -1,5 +1,6 @@
 'use client';
 
+import { memo } from 'react';
 import { ChevronRight, ChevronLeft, List } from 'lucide-react';
 import type { Player } from '@/src/lib/supabase';
 
@@ -13,11 +14,11 @@ interface Props {
   onToggle: () => void;
 }
 
-export default function GameLogSidebar({ phaseActions, players, room, getActionPhaseLabel, getActionSummary, collapsed, onToggle }: Props) {
+function GameLogSidebar({ phaseActions, players, room, getActionPhaseLabel, getActionSummary, collapsed, onToggle }: Props) {
   return (
     <>
-      {/* Collapsed strip - always visible */}
-      <aside className="flex fixed right-0 top-0 h-full w-12 bg-slate-900/60 backdrop-blur-2xl border-l border-slate-800/30 flex-col z-40 items-center pt-4 shadow-[-10px_0_30px_rgba(0,0,0,0.5)]">
+      {/* Desktop rail; mobile keeps the full game width for play controls. */}
+      <aside className="hidden xl:flex fixed right-0 top-0 h-full w-12 bg-slate-900/60 backdrop-blur-2xl border-l border-slate-800/30 flex-col z-40 items-center pt-4 shadow-[-10px_0_30px_rgba(0,0,0,0.5)]">
         <button onClick={onToggle} className="p-2 rounded-lg hover:bg-slate-700/60 text-cyan-300 transition-all" title="Expand Game Log">
           <ChevronLeft className="w-4 h-4" />
         </button>
@@ -66,3 +67,5 @@ export default function GameLogSidebar({ phaseActions, players, room, getActionP
     </>
   );
 }
+
+export default memo(GameLogSidebar);

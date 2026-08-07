@@ -176,7 +176,7 @@ Implement:
 - double `Count Taxula` -> `$50` tax, partial block with one `Count Taxula`, full block with two
 - double `Merchantstein` -> insure `$200`
 - double `Lady Bribesworth` -> pay `$50` to remove one player's insured `$200` or two players' insured `$100`
-- double `Captain Rosebeard` -> seize two hands, keep any two cards from six, discard four
+- `Captain Rosebeard` remains single-only; double claims are rejected in both the UI and action validation
 - double `Crude Law` -> either two separate lawsuits at `50%` each or one target at `75%`
 - double `Parlay DuPont` -> two separate bets for the coming duel round
 

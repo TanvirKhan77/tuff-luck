@@ -1,5 +1,6 @@
 'use client';
 
+import { memo } from 'react';
 import { Shield } from 'lucide-react';
 import type { Player } from '@/src/lib/supabase';
 import { getUninsuredMoney } from '@/src/lib/gameLogic';
@@ -9,7 +10,7 @@ interface Props {
   insuredTotal: number;
 }
 
-export default function InsurancePanel({ players, insuredTotal }: Props) {
+function InsurancePanel({ players, insuredTotal }: Props) {
   return (
     <div className="xl:col-span-5 grid grid-cols-1 gap-2 sm:gap-3 md:gap-4">
       <div className="bg-slate-900/80 backdrop-blur-xl border border-blue-300/20 rounded-xl sm:rounded-2xl p-2 sm:p-3 md:p-4 shadow-[0_0_24px_rgba(59,130,246,0.1)]">
@@ -44,3 +45,5 @@ export default function InsurancePanel({ players, insuredTotal }: Props) {
     </div>
   );
 }
+
+export default memo(InsurancePanel);

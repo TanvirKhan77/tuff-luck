@@ -1,4 +1,4 @@
-import { CardType, type GameRoom, type Player } from './supabase';
+import type { CardType, GameRoom, Player } from './supabase';
 
 export interface CardRule {
     name: string;
@@ -7,6 +7,7 @@ export interface CardRule {
     singleAction: string;
     doubleAction: string;
     blockText?: string;
+    maxClaimCount?: 1 | 2;
     ui: {
         actionLabel: string;
         targetPrompt?: string;
@@ -64,9 +65,10 @@ export const CARD_RULES: Record<CardType, CardRule> = {
     '7': {
         name: 'Captain Rosebeard',
         deckCount: 3,
+        maxClaimCount: 1,
         summary: 'Seize another player\'s hand and keep any two cards.',
         singleAction: 'Claim this card to seize one player\'s hand, then keep any two cards from the four-card pool.',
-        doubleAction: 'Claim two Captain Rosebeards to seize two players\' hands and keep any two cards from the six-card pool.',
+        doubleAction: 'Captain Rosebeard is limited to a single claim and can seize only one hand per turn.',
         ui: {
             actionLabel: 'Seize Hand',
             targetPrompt: 'Select a player whose hand you want to seize:',
@@ -84,6 +86,80 @@ export const CARD_RULES: Record<CardType, CardRule> = {
         }
     }
 };
+
+export function isDoubleClaimAllowed(cardType: CardType): boolean {
+    return (CARD_RULES[cardType].maxClaimCount ?? 2) === 2;
+}
+
+export type TransactionStatus = 'transaction_1' | 'transaction_2';
+
+export interface TransactionTurnAdvance {
+    nextPlayerIndex: number;
+    nextStatus: TransactionStatus | 'duel';
+    wrapped: boolean;
+}
+
+/**
+ * Resolve the next seat from a freshly sorted active roster. The current
+ * player's id is preferred over a positional index so eliminations cannot
+ * silently change whose turn is being completed.
+ */
+export function getTransactionTurnAdvance(
+    status: TransactionStatus,
+    activePlayerIds: string[],
+    currentPlayerId: string,
+    fallbackIndex = 0,
+    stableSeatOrderIds: string[] = activePlayerIds
+): TransactionTurnAdvance | null {
+    if (activePlayerIds.length === 0) return null;
+
+    const currentIndex = activePlayerIds.indexOf(currentPlayerId);
+    const normalizedFallback = Math.max(fallbackIndex, 0);
+    let nextPlayerIndex: number;
+    let wrapped: boolean;
+
+    if (currentIndex !== -1) {
+        nextPlayerIndex = (currentIndex + 1) % activePlayerIds.length;
+        wrapped = nextPlayerIndex === 0;
+    } else {
+        // Multiple people may be eliminated while a multi-player response is
+        // resolving. Locate the successor in the immutable seat order instead
+        // of applying an old positional index to the now-shrunken active list.
+        const stableCurrentIndex = stableSeatOrderIds.indexOf(currentPlayerId);
+        let successorIndex = -1;
+        let successorWrapped = false;
+        if (stableCurrentIndex !== -1) {
+            for (let offset = 1; offset <= stableSeatOrderIds.length; offset += 1) {
+                const rawIndex = stableCurrentIndex + offset;
+                const candidateId = stableSeatOrderIds[rawIndex % stableSeatOrderIds.length];
+                const activeIndex = activePlayerIds.indexOf(candidateId);
+                if (activeIndex === -1) continue;
+                successorIndex = activeIndex;
+                successorWrapped = rawIndex >= stableSeatOrderIds.length;
+                break;
+            }
+        }
+        nextPlayerIndex = successorIndex === -1
+            ? normalizedFallback % activePlayerIds.length
+            : successorIndex;
+        wrapped = successorIndex === -1
+            ? normalizedFallback >= activePlayerIds.length
+            : successorWrapped;
+    }
+
+    return {
+        nextPlayerIndex,
+        nextStatus: wrapped
+            ? (status === 'transaction_1' ? 'transaction_2' : 'duel')
+            : status,
+        wrapped
+    };
+}
+
+export function getCurrentDuelPair(pairs: string[][], resolvedPairs: string[][]): string[] | null {
+    const resolvedKeys = new Set(resolvedPairs.map(getPairKey));
+    return pairs.find((pair) => pair.length === 2 && !resolvedKeys.has(getPairKey(pair))) ?? null;
+}
 
 const CARD_ORDER: CardType[] = ['K', 'Q', 'J', 'A', '7', '4'];
 

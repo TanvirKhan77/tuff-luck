@@ -1,5 +1,6 @@
 'use client';
 
+import { memo } from 'react';
 import { TrendingUp } from 'lucide-react';
 import type { Player } from '@/src/lib/supabase';
 
@@ -17,7 +18,7 @@ interface Props {
   upcomingDuelists: Player[];
 }
 
-export default function BettingPanel({ bettingSlots, totalOpenBets, upcomingDuelistIds, playerById, upcomingDuelists }: Props) {
+function BettingPanel({ bettingSlots, totalOpenBets, upcomingDuelistIds, playerById, upcomingDuelists }: Props) {
   return (
     <div className="bg-slate-900/80 backdrop-blur-xl border border-emerald-300/20 rounded-xl sm:rounded-2xl p-2 sm:p-3 md:p-4 shadow-[0_0_24px_rgba(16,185,129,0.08)]">
       <div className="flex items-start justify-between gap-2 sm:gap-3 mb-2 sm:mb-3">
@@ -64,3 +65,5 @@ export default function BettingPanel({ bettingSlots, totalOpenBets, upcomingDuel
     </div>
   );
 }
+
+export default memo(BettingPanel);
